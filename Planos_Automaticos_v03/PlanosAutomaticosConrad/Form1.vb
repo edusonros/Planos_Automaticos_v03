@@ -132,7 +132,7 @@ Public Class Form1
             .OpenSolidEdgeVisible = True
         }
 
-        AppendLog("Creando DFT vacio desde plantilla...")
+        AppendLog("Creando DFT con vista base...")
         AppendLog("Modelo=" & options.ModelPath)
         AppendLog("Plantilla DFT=" & options.MainTemplateDftPath)
         AppendLog("Plantilla limpia=" & options.CleanTemplateDftPath)
@@ -143,9 +143,12 @@ Public Class Form1
         AppendLog("")
 
         SetProgress(40, "Conectando con Solid Edge")
-        SetProgress(60, "Creando DFT desde plantilla")
+        SetProgress(50, "Creando DFT desde plantilla")
+        SetProgress(60, "Midiendo candidatas de vista base")
         Dim result As ViewPlacementResult = engine.GenerateDraftViewsOnly(options)
-        SetProgress(80, "Guardando DFT")
+        SetProgress(75, "Eligiendo vista principal")
+        SetProgress(85, "Insertando vista base definitiva")
+        SetProgress(95, "Guardando DFT")
 
         If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
             txtDraftOutputPreview.Text = result.OutputDftPath
@@ -153,6 +156,26 @@ Public Class Form1
 
         AppendLog("Success=" & result.Success.ToString())
         AppendLog("OutputDftPath=" & If(String.IsNullOrWhiteSpace(result.OutputDftPath), "(sin ruta)", result.OutputDftPath))
+        AppendLog("SelectedBaseOrientation=" & If(String.IsNullOrWhiteSpace(result.SelectedBaseOrientation), "(sin orientacion)", result.SelectedBaseOrientation))
+        AppendLog("SelectedScale=" & result.SelectedScale.ToString(Globalization.CultureInfo.InvariantCulture))
+
+        AppendLog("")
+        AppendLog("PlacedViews:")
+        For Each placedView In result.PlacedViews
+            AppendLog(String.Format(Globalization.CultureInfo.InvariantCulture,
+                                    "{0} {1} Scale={2:0.######} X={3:0.######} Y={4:0.######} Range=({5:0.######},{6:0.######})-({7:0.######},{8:0.######}) W={9:0.######} H={10:0.######}",
+                                    placedView.ViewRole,
+                                    placedView.OrientationName,
+                                    placedView.Scale,
+                                    placedView.X,
+                                    placedView.Y,
+                                    placedView.RangeMinX,
+                                    placedView.RangeMinY,
+                                    placedView.RangeMaxX,
+                                    placedView.RangeMaxY,
+                                    placedView.Width,
+                                    placedView.Height))
+        Next
 
         AppendLog("")
         AppendLog("Messages:")

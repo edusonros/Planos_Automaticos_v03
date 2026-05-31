@@ -1,6 +1,18 @@
+Imports System.Globalization
 Imports System.IO
 
 Public Class ViewPlacementEngine
+    Private Const OrientationTop As Integer = 1
+    Private Const OrientationRight As Integer = 2
+    Private Const OrientationLeft As Integer = 3
+    Private Const OrientationFront As Integer = 4
+    Private Const OrientationBottom As Integer = 5
+    Private Const OrientationBack As Integer = 6
+    Private Const DesignedViewType As Integer = 0
+    Private Const BaseScale As Double = 1.0
+    Private Const BaseX As Double = 0.2
+    Private Const BaseY As Double = 0.15
+
     Private ReadOnly _logger As AppLogger
 
     Public Sub New()
@@ -11,7 +23,7 @@ Public Class ViewPlacementEngine
         _logger = If(logger, New AppLogger())
     End Sub
 
-    ' TODO: Migrar aqui la logica real de creacion y colocacion de vistas en Solid Edge.
+    ' TODO: Completar la colocacion definitiva de vistas proyectadas, isometrica y flat pattern.
     Public Function GenerateDraftViewsOnly(options As ViewPlacementOptions) As ViewPlacementResult
         Dim result As New ViewPlacementResult()
         result.Success = False
@@ -39,15 +51,10 @@ Public Class ViewPlacementEngine
 
         Dim session As New SolidEdgeSession(_logger)
         Dim draft As Object = Nothing
+        Dim saved As Boolean = False
 
         Try
-            If Directory.Exists(options.OutputFolder) Then
-                AddMessage(result, "[OUT][FOLDER][EXISTS] " & options.OutputFolder)
-            Else
-                AddMessage(result, "[OUT][FOLDER][CREATE][TRY] " & options.OutputFolder)
-                Directory.CreateDirectory(options.OutputFolder)
-                AddMessage(result, "[OUT][FOLDER][CREATE][OK] " & options.OutputFolder)
-            End If
+            PrepareOutputFolder(options.OutputFolder, result)
 
             Dim outputDftPath As String = OutputPathService.BuildDraftOutputPath(options.ModelPath, options.OutputFolder)
             If Not options.AllowOverwrite Then
@@ -73,26 +80,88 @@ Public Class ViewPlacementEngine
             AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][TRY] " & options.MainTemplateDftPath)
             draft = CreateDraftFromTemplate(session.ApplicationObject, options.MainTemplateDftPath)
             If draft Is Nothing Then
-                Throw New InvalidOperationException("Solid Edge no devolvio un DraftDocument.")
+                Throw New InvalidOperationException("Solid Edge no devolvio un DraftDocument final.")
             End If
+            ActivateDocument(draft)
             AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][OK]")
+
+            Dim winner As BaseViewCandidate = SelectBaseViewCandidate(session.ApplicationObject, options, result)
+            If winner Is Nothing Then
+                Throw New InvalidOperationException("No se pudo seleccionar una vista base valida.")
+            End If
+
+            result.SelectedBaseOrientation = winner.OrientationName
+            result.SelectedScale = BaseScale
+            result.BaseVisibleArea = winner.Area
+            result.BaseSelectionReason = winner.SelectionReason
+
+            AddMessage(result, "[DFT][FINAL][REACTIVATE][TRY]")
+            If ReactivateDraft(draft) Then
+                AddMessage(result, "[DFT][FINAL][REACTIVATE][OK]")
+            Else
+                AddWarning(result, "[DFT][FINAL][REACTIVATE][WARN] no_se_pudo_reactivar_explicitamente")
+            End If
+
+            Dim finalSheet As Object = CallByName(draft, "ActiveSheet", CallType.Get)
+            If finalSheet Is Nothing Then
+                Throw New InvalidOperationException("No se pudo obtener la hoja activa del DFT final.")
+            End If
+            AddMessage(result, "[DFT][FINAL][SHEET][OK]")
+
+            Dim finalDrawingViews As Object = CallByName(finalSheet, "DrawingViews", CallType.Get)
+            If finalDrawingViews Is Nothing Then
+                Throw New InvalidOperationException("No se pudo obtener DrawingViews del DFT final.")
+            End If
+            AddMessage(result, "[DFT][FINAL][DRAWINGVIEWS][OK]")
+
+            Dim modelLink As Object = AddModelLink(draft, options.ModelPath)
+            Dim baseView As Object = InsertDefinitiveBaseView(finalDrawingViews, modelLink, options.ModelPath, winner, result)
+            If baseView Is Nothing Then
+                AddError(result, "[VIEW][BASE][WINNER_INSERT_FAIL] orientation=" & winner.OrientationName)
+                Dim nextCandidate As BaseViewCandidate = GetNextCandidateAfterWinner(winner, result)
+                If nextCandidate IsNot Nothing Then
+                    AddMessage(result, "[VIEW][BASE][TRY_NEXT_CANDIDATE] orientation=" & nextCandidate.OrientationName & " reason=winner_insert_failed")
+                    baseView = InsertDefinitiveBaseView(finalDrawingViews, modelLink, options.ModelPath, nextCandidate, result)
+                    If baseView Is Nothing Then
+                        Throw New InvalidOperationException("No se pudo insertar la vista base definitiva.")
+                    End If
+                    winner = nextCandidate
+                Else
+                    Throw New InvalidOperationException("No se pudo insertar la vista base definitiva.")
+                End If
+            End If
+
+            Dim rotationDegrees As Double = OrientBaseViewForHorizontalSheet(baseView, winner, result)
+            result.BaseRotationDegrees = rotationDegrees
+
+            Dim placed As PlacedViewInfo = BuildPlacedViewInfo(baseView, winner, rotationDegrees, result)
+            result.PlacedViews.Add(placed)
+            AddMessage(result, "[VIEW][BASE][PLACED] " & placed.OrientationName & " area=" & FormatNumberInvariant(placed.Width * placed.Height))
 
             AddMessage(result, "[DFT][SAVE][TRY] " & outputDftPath)
             CallByName(draft, "SaveAs", CallType.Method, outputDftPath)
             AddMessage(result, "[DFT][SAVE][OK] " & outputDftPath)
-
+            saved = True
             result.Success = True
         Catch ex As Exception
             result.Success = False
             AddError(result, ex.Message)
 
-            If result.Messages.Any(Function(message) message.StartsWith("[DFT][CREATE_FROM_TEMPLATE][TRY]")) AndAlso draft Is Nothing Then
+            If draft Is Nothing Then
                 AddError(result, "[DFT][CREATE_FROM_TEMPLATE][FAIL] " & ex.Message)
             Else
                 AddError(result, "[DFT][SAVE][FAIL] " & ex.Message)
             End If
+
+            If Not String.IsNullOrWhiteSpace(result.OutputDftPath) AndAlso File.Exists(result.OutputDftPath) AndAlso Not saved Then
+                Try
+                    File.Delete(result.OutputDftPath)
+                Catch deleteEx As Exception
+                    AddWarning(result, "No se pudo eliminar el DFT incompleto: " & deleteEx.Message)
+                End Try
+            End If
         Finally
-            If draft IsNot Nothing AndAlso Not options.KeepDraftOpen Then
+            If draft IsNot Nothing AndAlso (Not options.KeepDraftOpen OrElse Not result.Success) Then
                 Try
                     AddMessage(result, "[DFT][CLOSE][TRY]")
                     CallByName(draft, "Close", CallType.Method, False)
@@ -128,6 +197,316 @@ Public Class ViewPlacementEngine
         End If
     End Sub
 
+    Private Sub PrepareOutputFolder(outputFolder As String, result As ViewPlacementResult)
+        If Directory.Exists(outputFolder) Then
+            AddMessage(result, "[OUT][FOLDER][EXISTS] " & outputFolder)
+            Return
+        End If
+
+        AddMessage(result, "[OUT][FOLDER][CREATE][TRY] " & outputFolder)
+        Directory.CreateDirectory(outputFolder)
+        AddMessage(result, "[OUT][FOLDER][CREATE][OK] " & outputFolder)
+    End Sub
+
+    Private Function SelectBaseViewCandidate(app As Object, options As ViewPlacementOptions, result As ViewPlacementResult) As BaseViewCandidate
+        AddMessage(result, "[VIEW][BASE_SELECT][ENTER]")
+        AddMessage(result, "[VIEW][BASE_SELECT][CANDIDATES] Front,Top,Right")
+
+        Dim templateForMeasure As String = If(File.Exists(options.CleanTemplateDftPath), options.CleanTemplateDftPath, options.MainTemplateDftPath)
+        Dim tempDraft As Object = Nothing
+        Dim candidates As List(Of BaseViewCandidate) = BuildOrientationCandidates()
+
+        Try
+            AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][TRY] medicion=" & templateForMeasure)
+            tempDraft = CreateDraftFromTemplate(app, templateForMeasure)
+            If tempDraft Is Nothing Then
+                Throw New InvalidOperationException("No se pudo crear el DFT temporal de medicion.")
+            End If
+            ActivateDocument(tempDraft)
+            AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][OK] medicion")
+
+            Dim modelLink As Object = AddModelLink(tempDraft, options.ModelPath)
+
+            For Each candidate In candidates
+                MeasureCandidate(tempDraft, modelLink, options.ModelPath, candidate, result)
+            Next
+        Catch ex As Exception
+            AddError(result, "[VIEW][BASE_SELECT][CANDIDATE][FAIL] " & ex.Message)
+        Finally
+            If tempDraft IsNot Nothing Then
+                Try
+                    CallByName(tempDraft, "Close", CallType.Method, False)
+                Catch exClose As Exception
+                    AddWarning(result, "[DFT][CLOSE][WARN] medicion " & exClose.Message)
+                End Try
+            End If
+        End Try
+
+        Dim winner As BaseViewCandidate = ResolveWinner(candidates.Where(Function(c) c.Success).ToList(), result)
+        If winner IsNot Nothing Then
+            AddMessage(result, "[VIEW][BASE_SELECT][WINNER] orientation=" & winner.OrientationName &
+                               " area=" & FormatNumberInvariant(winner.Area) &
+                               " reason=" & If(String.IsNullOrWhiteSpace(winner.SelectionReason), "max_visible_area", winner.SelectionReason))
+        End If
+
+        AddMessage(result, "[VIEW][BASE_SELECT][SUMMARY]")
+        Return winner
+    End Function
+
+    Private Function BuildOrientationCandidates() As List(Of BaseViewCandidate)
+        Return New List(Of BaseViewCandidate) From {
+            New BaseViewCandidate("Front", OrientationFront, 1),
+            New BaseViewCandidate("Top", OrientationTop, 2),
+            New BaseViewCandidate("Right", OrientationRight, 3)
+        }
+    End Function
+
+    Private Sub MeasureCandidate(draft As Object, modelLink As Object, modelPath As String, candidate As BaseViewCandidate, result As ViewPlacementResult)
+        AddMessage(result, "[VIEW][BASE_SELECT][CANDIDATE][TRY] " & candidate.OrientationName)
+
+        Dim methodName As String = String.Empty
+        Dim view As Object = Nothing
+
+        Try
+            view = InsertBaseOrCandidateView(drawingViews:=CallByName(CallByName(draft, "ActiveSheet", CallType.Get), "DrawingViews", CallType.Get),
+                                             modelPath:=modelPath,
+                                             orientationName:=candidate.OrientationName,
+                                             x:=BaseX,
+                                             y:=BaseY,
+                                             scale:=BaseScale,
+                                             usedMethod:=methodName,
+                                             errorMessage:=Nothing,
+                                             modelLink:=modelLink)
+            AddMessage(result, "[VIEW][BASE_SELECT][CANDIDATE][METHOD] " & candidate.OrientationName & " " & methodName)
+
+            If view Is Nothing Then
+                Throw New InvalidOperationException("La vista temporal es Nothing.")
+            End If
+
+            ForceUpdateView(view, "[VIEW][BASE_SELECT][CANDIDATE]", result)
+
+            Dim box As ViewRangeInfo = Nothing
+            If Not TryGetViewRange(view, box, result) Then
+                Throw New InvalidOperationException("No se pudo leer DrawingView.Range.")
+            End If
+
+            candidate.Success = True
+            candidate.MethodName = methodName
+            candidate.Range = box
+            candidate.Area = box.Width * box.Height
+
+            AddMessage(result, "[VIEW][BASE_SELECT][CANDIDATE][OK] " & candidate.OrientationName)
+            AddMessage(result, "[VIEW][BASE_SELECT][CANDIDATE][RANGE] " & candidate.OrientationName & " " & box.ToLogString())
+            AddMessage(result, "[VIEW][BASE_SELECT][CANDIDATE][AREA] " & candidate.OrientationName & " " & FormatNumberInvariant(candidate.Area))
+        Catch ex As Exception
+            candidate.Success = False
+            AddError(result, "[VIEW][BASE_SELECT][CANDIDATE][FAIL] " & candidate.OrientationName & " " & ex.Message)
+        End Try
+    End Sub
+
+    Private Function ResolveWinner(candidates As List(Of BaseViewCandidate), result As ViewPlacementResult) As BaseViewCandidate
+        If candidates Is Nothing OrElse candidates.Count = 0 Then Return Nothing
+
+        Dim orderedByArea As List(Of BaseViewCandidate) = candidates.OrderByDescending(Function(c) c.Area).ToList()
+        Dim bestArea As Double = orderedByArea(0).Area
+        Dim tieThreshold As Double = bestArea * 0.01
+        Dim tied As List(Of BaseViewCandidate) = orderedByArea.Where(Function(c) Math.Abs(bestArea - c.Area) <= tieThreshold).OrderBy(Function(c) c.Priority).ToList()
+
+        If tied.Count > 1 Then
+            AddMessage(result, "[VIEW][BASE_SELECT][TIE_BREAK] threshold=1% winner_by_priority=" & tied(0).OrientationName)
+            tied(0).SelectionReason = "Mayor area visible con empate menor o igual al 1%; prioridad estable."
+            Return tied(0)
+        End If
+
+        orderedByArea(0).SelectionReason = "Mayor area visible medida con DrawingView.Range."
+        AddMessage(result, "[VIEW][BASE_SELECT][TIE_BREAK] selected=" & orderedByArea(0).OrientationName &
+                           " reason=Front_Top_Right_priority")
+        Return orderedByArea(0)
+    End Function
+
+    Private Function InsertDefinitiveBaseView(drawingViews As Object, modelLink As Object, modelPath As String, winner As BaseViewCandidate, result As ViewPlacementResult) As Object
+        AddMessage(result, "[VIEW][BASE][TRY]")
+        AddMessage(result, "[VIEW][BASE][ORIENTATION] " & winner.OrientationName)
+        Dim plannedRotationDegrees As Integer = If(winner.Range IsNot Nothing AndAlso winner.Range.Height > winner.Range.Width, 90, 0)
+        AddMessage(result, "[VIEW][BASE_ORIENT][ASPECT] width=" & FormatNumberInvariant(If(winner.Range Is Nothing, 0.0, winner.Range.Width)) &
+                               " height=" & FormatNumberInvariant(If(winner.Range Is Nothing, 0.0, winner.Range.Height)) &
+                               " taller_than_wide=" & If(winner.Range IsNot Nothing AndAlso winner.Range.Height > winner.Range.Width, "True", "False"))
+        If plannedRotationDegrees = 90 Then
+            AddMessage(result, "[VIEW][BASE_ORIENT][ROTATE_REQUIRED] reason=height_greater_than_width")
+        End If
+        AddMessage(result, "[VIEW][BASE][ROTATION] " & plannedRotationDegrees.ToString(CultureInfo.InvariantCulture))
+
+        Dim methodName As String = String.Empty
+
+        Try
+            AddMessage(result, "[VIEW][BASE][INSERT_TRY] orientation=" & winner.OrientationName & " method=" & GetBaseInsertMethodName(modelPath))
+            Dim view As Object = InsertBaseOrCandidateView(drawingViews, modelPath, winner.OrientationName, BaseX, BaseY, BaseScale, methodName, Nothing, modelLink)
+            AddMessage(result, "[VIEW][BASE][METHOD] " & methodName)
+            If view Is Nothing Then
+                Throw New InvalidOperationException("La vista base definitiva es Nothing.")
+            End If
+
+            AddMessage(result, "[VIEW][BASE][OK]")
+            AddMessage(result, "[VIEW][BASE][FORCE_UPDATE][TRY]")
+            ForceUpdateView(view, "[VIEW][BASE][FORCE_UPDATE]", result)
+
+            If plannedRotationDegrees > 0 Then
+                Dim rotationAngle As Double = ApplyBaseOrientationRotation(view, winner, result)
+                If rotationAngle = 0 Then
+                    AddWarning(result, "[VIEW][BASE_ORIENT][WARN] no_se_pudo_aplicar_rotacion")
+                End If
+            End If
+
+            Return view
+        Catch ex As Exception
+            AddError(result, "[VIEW][BASE][METHOD_FAIL] " & methodName & " error=" & ex.Message)
+            Return Nothing
+        End Try
+    End Function
+
+    Private Function InsertBaseOrCandidateView(drawingViews As Object, modelPath As String, orientationName As String, x As Double, y As Double, scale As Double, ByRef usedMethod As String, ByRef errorMessage As String, modelLink As Object) As Object
+        Dim extension As String = Path.GetExtension(modelPath).ToLowerInvariant()
+        errorMessage = String.Empty
+
+        If extension = ".asm" Then
+            usedMethod = "AddAssemblyView"
+            Return CallByName(drawingViews, "AddAssemblyView", CallType.Method, modelLink, GetOrientationValue(orientationName), scale, x, y, DesignedViewType)
+        End If
+
+        If extension = ".psm" Then
+            usedMethod = "AddPartView desde PSM"
+            Return CallByName(drawingViews, "AddPartView", CallType.Method, modelLink, GetOrientationValue(orientationName), scale, x, y, DesignedViewType)
+        End If
+
+        usedMethod = "AddPartView"
+        Return CallByName(drawingViews, "AddPartView", CallType.Method, modelLink, GetOrientationValue(orientationName), scale, x, y, DesignedViewType)
+    End Function
+
+    Private Function OrientBaseViewForHorizontalSheet(baseView As Object, winner As BaseViewCandidate, result As ViewPlacementResult) As Double
+        Dim measuredWidth As Double = If(winner IsNot Nothing AndAlso winner.Range IsNot Nothing, winner.Range.Width, 0.0)
+        Dim measuredHeight As Double = If(winner IsNot Nothing AndAlso winner.Range IsNot Nothing, winner.Range.Height, 0.0)
+        Dim tallerThanWide As Boolean = measuredHeight > measuredWidth
+
+        AddMessage(result, "[VIEW][BASE_ORIENT][ASPECT] width=" & FormatNumberInvariant(measuredWidth) &
+                          " height=" & FormatNumberInvariant(measuredHeight) &
+                          " taller_than_wide=" & tallerThanWide.ToString())
+
+        If Not tallerThanWide Then
+            Try
+                TrySetRotation(baseView, 0)
+                ForceUpdateView(baseView, "[VIEW][BASE_ORIENT]", result)
+                AddMessage(result, "[VIEW][BASE_ORIENT][SELECTED] angle=0")
+                AddMessage(result, "[VIEW][BASE_ORIENT][OK]")
+            Catch ex As Exception
+                AddWarning(result, "[VIEW][BASE_ORIENT][WARN] " & ex.Message)
+            End Try
+
+            Return 0.0
+        End If
+
+        AddMessage(result, "[VIEW][BASE_ORIENT][ROTATE_REQUIRED] reason=height_greater_than_width")
+
+        Dim selectedDegrees As Integer = 0
+        Dim selectedScore As Double = Double.MinValue
+        Dim rotationApplied As Boolean = False
+
+        For Each degrees As Integer In New Integer() {90, 270}
+            AddMessage(result, "[VIEW][BASE_ORIENT][ROTATION_TEST] angle=" & degrees.ToString(CultureInfo.InvariantCulture))
+
+            Try
+                TrySetRotation(baseView, degrees)
+                ForceUpdateView(baseView, "[VIEW][BASE_ORIENT]", result)
+
+                Dim box As ViewRangeInfo = Nothing
+                Dim score As Double = 0.0
+                If TryGetViewRange(baseView, box, result) Then
+                    score = If(box.Width >= box.Height, 1000.0, 0.0) + box.Width - box.Height
+                End If
+
+                If Not rotationApplied OrElse score > selectedScore Then
+                    selectedDegrees = degrees
+                    selectedScore = score
+                    rotationApplied = True
+                End If
+            Catch ex As Exception
+                AddWarning(result, "[VIEW][BASE_ORIENT][WARN] angle=" & degrees.ToString(CultureInfo.InvariantCulture) & " " & ex.Message)
+            End Try
+        Next
+
+        If Not rotationApplied Then
+            Try
+                TrySetRotation(baseView, 0)
+                ForceUpdateView(baseView, "[VIEW][BASE_ORIENT]", result)
+            Catch
+            End Try
+
+            AddWarning(result, "[VIEW][BASE_ORIENT][WARN] No se pudo aplicar rotacion 90/270; se mantiene 0.")
+            AddMessage(result, "[VIEW][BASE_ORIENT][SELECTED] angle=0")
+            Return 0.0
+        End If
+
+        Try
+            TrySetRotation(baseView, selectedDegrees)
+            ForceUpdateView(baseView, "[VIEW][BASE_ORIENT]", result)
+            AddMessage(result, "[VIEW][BASE_ORIENT][SELECTED] angle=" & selectedDegrees.ToString(CultureInfo.InvariantCulture))
+            AddMessage(result, "[VIEW][BASE_ORIENT][OK]")
+        Catch ex As Exception
+            AddWarning(result, "[VIEW][BASE_ORIENT][WARN] " & ex.Message)
+            selectedDegrees = 0
+        End Try
+
+        Return selectedDegrees
+    End Function
+
+    Private Function ApplyBaseOrientationRotation(baseView As Object, winner As BaseViewCandidate, result As ViewPlacementResult) As Double
+        If winner Is Nothing Then
+            Return 0.0
+        End If
+
+        Return OrientBaseViewForHorizontalSheet(baseView, winner, result)
+    End Function
+
+    Private Sub TrySetRotation(view As Object, degrees As Integer)
+        Dim radians As Double = degrees * Math.PI / 180.0
+
+        Try
+            CallByName(view, "SetRotationAngle", CallType.Method, radians)
+        Catch
+            CallByName(view, "RotationAngle", CallType.Let, radians)
+        End Try
+    End Sub
+
+    Private Function BuildPlacedViewInfo(baseView As Object, winner As BaseViewCandidate, rotationDegrees As Double, result As ViewPlacementResult) As PlacedViewInfo
+        Dim box As ViewRangeInfo = Nothing
+        AddMessage(result, "[VIEW][BASE][RANGE][TRY]")
+
+        If TryGetViewRange(baseView, box, result) Then
+            AddMessage(result, "[VIEW][BASE][RANGE][OK] " & box.ToLogString())
+        Else
+            box = New ViewRangeInfo()
+            AddWarning(result, "[VIEW][BASE][RANGE][WARN] No se pudo leer Range final.")
+        End If
+
+        Dim viewName As String = SafeGetString(baseView, "Name")
+
+        Return New PlacedViewInfo() With {
+            .ViewName = If(String.IsNullOrWhiteSpace(viewName), "Base", viewName),
+            .ViewRole = "Base",
+            .OrientationName = winner.OrientationName,
+            .X = BaseX,
+            .Y = BaseY,
+            .Scale = BaseScale,
+            .RangeMinX = box.MinX,
+            .RangeMinY = box.MinY,
+            .RangeMaxX = box.MaxX,
+            .RangeMaxY = box.MaxY,
+            .Width = box.Width,
+            .Height = box.Height,
+            .IsIsometric = False,
+            .IsFlatPattern = False
+        }
+    End Function
+
     Private Function CreateDraftFromTemplate(app As Object, templatePath As String) As Object
         Dim documents As Object = CallByName(app, "Documents", CallType.Get)
 
@@ -143,6 +522,137 @@ Public Class ViewPlacementEngine
             _logger.Error("[DFT][CREATE_FROM_TEMPLATE][FAIL] " & exFallback.Message)
             Throw
         End Try
+    End Function
+
+    Private Function AddModelLink(draft As Object, modelPath As String) As Object
+        Dim links As Object = CallByName(draft, "ModelLinks", CallType.Get)
+        Return CallByName(links, "Add", CallType.Method, modelPath)
+    End Function
+
+    Private Sub ActivateDocument(document As Object)
+        Try
+            CallByName(document, "Activate", CallType.Method)
+        Catch
+        End Try
+    End Sub
+
+    Private Sub ForceUpdateView(view As Object, logPrefix As String, result As ViewPlacementResult)
+        Try
+            Try
+                CallByName(view, "ForceUpdate", CallType.Method)
+            Catch
+                CallByName(view, "Update", CallType.Method)
+            End Try
+
+            AddMessage(result, logPrefix & "[OK]")
+        Catch ex As Exception
+            AddWarning(result, logPrefix & "[WARN] " & ex.Message)
+        End Try
+    End Sub
+
+    Private Function TryGetViewRange(view As Object, ByRef box As ViewRangeInfo, result As ViewPlacementResult) As Boolean
+        box = New ViewRangeInfo()
+        AddMessage(result, "[VIEW][RANGE][TRY]")
+
+        If TryGetViewRangeAttempt(view, box, result, "A", False) OrElse TryGetViewRangeAttempt(view, box, result, "B", True) Then
+            Dim width As Double = box.Width
+            Dim height As Double = box.Height
+            Dim area As Double = width * height
+            AddMessage(result, "[VIEW][RANGE][VALUES] minX=" & FormatNumberInvariant(box.MinX) &
+                                " minY=" & FormatNumberInvariant(box.MinY) &
+                                " maxX=" & FormatNumberInvariant(box.MaxX) &
+                                " maxY=" & FormatNumberInvariant(box.MaxY) &
+                                " width=" & FormatNumberInvariant(width) &
+                                " height=" & FormatNumberInvariant(height) &
+                                " area=" & FormatNumberInvariant(area))
+            Return width > 0 AndAlso height > 0
+        End If
+
+        Return False
+    End Function
+
+    Private Function GetOrientationValue(orientationName As String) As Integer
+        Select Case orientationName
+            Case "Top"
+                Return OrientationTop
+            Case "Right"
+                Return OrientationRight
+            Case "Front"
+                Return OrientationFront
+            Case Else
+                Return OrientationFront
+        End Select
+    End Function
+
+    Private Function GetBaseInsertMethodName(modelPath As String) As String
+        Select Case Path.GetExtension(modelPath).ToLowerInvariant()
+            Case ".asm"
+                Return "AddAssemblyView"
+            Case ".psm"
+                Return "AddPartView desde PSM"
+            Case Else
+                Return "AddPartView"
+        End Select
+    End Function
+
+    Private Function ReactivateDraft(draft As Object) As Boolean
+        Try
+            CallByName(draft, "Activate", CallType.Method)
+            Return True
+        Catch
+            Return False
+        End Try
+    End Function
+
+    Private Function GetNextCandidateAfterWinner(winner As BaseViewCandidate, result As ViewPlacementResult) As BaseViewCandidate
+        Dim order As New List(Of BaseViewCandidate) From {
+            New BaseViewCandidate("Front", OrientationFront, 1),
+            New BaseViewCandidate("Top", OrientationTop, 2),
+            New BaseViewCandidate("Right", OrientationRight, 3)
+        }
+
+        Dim winnerIndex As Integer = order.FindIndex(Function(c) c.OrientationName = winner.OrientationName)
+        If winnerIndex < 0 OrElse winnerIndex + 1 >= order.Count Then Return Nothing
+        Return order(winnerIndex + 1)
+    End Function
+
+    Private Function TryGetViewRangeAttempt(view As Object, ByRef box As ViewRangeInfo, result As ViewPlacementResult, attemptLabel As String, useCallByName As Boolean) As Boolean
+        AddMessage(result, "[VIEW][RANGE][TRY_" & attemptLabel & "]")
+
+        Dim x1 As Double = 0
+        Dim y1 As Double = 0
+        Dim x2 As Double = 0
+        Dim y2 As Double = 0
+
+        Try
+            If useCallByName Then
+                CallByName(view, "Range", CallType.Method, x1, y1, x2, y2)
+            Else
+                view.Range(x1, y1, x2, y2)
+            End If
+
+            box.MinX = Math.Min(x1, x2)
+            box.MinY = Math.Min(y1, y2)
+            box.MaxX = Math.Max(x1, x2)
+            box.MaxY = Math.Max(y1, y2)
+            AddMessage(result, "[VIEW][RANGE][TRY_" & attemptLabel & "][OK]")
+            Return True
+        Catch ex As Exception
+            AddWarning(result, "[VIEW][RANGE][TRY_" & attemptLabel & "][FAIL] " & ex.Message)
+            Return False
+        End Try
+    End Function
+
+    Private Function SafeGetString(target As Object, propertyName As String) As String
+        Try
+            Return Convert.ToString(CallByName(target, propertyName, CallType.Get), CultureInfo.InvariantCulture)
+        Catch
+            Return String.Empty
+        End Try
+    End Function
+
+    Private Function FormatNumberInvariant(value As Double) As String
+        Return value.ToString("0.######", CultureInfo.InvariantCulture)
     End Function
 
     Private Sub AddMessage(result As ViewPlacementResult, message As String)
@@ -173,4 +683,47 @@ Public Class ViewPlacementEngine
             If Not result.Errors.Contains([error]) Then result.Errors.Add([error])
         Next
     End Sub
+
+    Private Class BaseViewCandidate
+        Public Sub New(orientationName As String, orientationValue As Integer, priority As Integer)
+            Me.OrientationName = orientationName
+            Me.OrientationValue = orientationValue
+            Me.Priority = priority
+        End Sub
+
+        Public Property OrientationName As String
+        Public Property OrientationValue As Integer
+        Public Property Priority As Integer
+        Public Property MethodName As String
+        Public Property Success As Boolean
+        Public Property Range As ViewRangeInfo
+        Public Property Area As Double
+        Public Property SelectionReason As String
+    End Class
+
+    Private Class ViewRangeInfo
+        Public Property MinX As Double
+        Public Property MinY As Double
+        Public Property MaxX As Double
+        Public Property MaxY As Double
+
+        Public ReadOnly Property Width As Double
+            Get
+                Return Math.Abs(MaxX - MinX)
+            End Get
+        End Property
+
+        Public ReadOnly Property Height As Double
+            Get
+                Return Math.Abs(MaxY - MinY)
+            End Get
+        End Property
+
+        Public Function ToLogString() As String
+            Return "Range=(" & MinX.ToString("0.######", CultureInfo.InvariantCulture) &
+                   "," & MinY.ToString("0.######", CultureInfo.InvariantCulture) &
+                   ")-(" & MaxX.ToString("0.######", CultureInfo.InvariantCulture) &
+                   "," & MaxY.ToString("0.######", CultureInfo.InvariantCulture) & ")"
+        End Function
+    End Class
 End Class

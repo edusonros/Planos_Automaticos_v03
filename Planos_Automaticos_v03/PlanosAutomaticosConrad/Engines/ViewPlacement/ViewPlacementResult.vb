@@ -9,6 +9,9 @@ Public Class ViewPlacementResult
     Public Property UsedCleanTemplatePath As String
     Public Property SelectedBaseOrientation As String
     Public Property SelectedScale As Double
+    Public Property BaseVisibleArea As Double
+    Public Property BaseRotationDegrees As Double
+    Public Property BaseSelectionReason As String
     Public Property Messages As List(Of String)
     Public Property Warnings As List(Of String)
     Public Property Errors As List(Of String)
