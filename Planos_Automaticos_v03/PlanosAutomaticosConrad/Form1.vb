@@ -112,38 +112,64 @@ Public Class Form1
         ResetProgress()
         txtConnectionLog.Clear()
 
-        SetProgress(10, "Validando modelo seleccionado...")
-        Dim hasWarnings As Boolean = False
-        If Not IsValidSolidEdgeModelPath(txtModelPath.Text.Trim()) Then
-            hasWarnings = True
-            AppendLog("[WARN] Selecciona un modelo PAR/PSM/ASM existente.")
-        End If
-
-        If String.IsNullOrWhiteSpace(txtTemplateDftPath.Text) OrElse Not File.Exists(txtTemplateDftPath.Text.Trim()) Then
-            hasWarnings = True
-            AppendLog("[WARN] Selecciona una plantilla DFT existente.")
-        End If
-
-        SetProgress(35, "Calculando carpeta de salida...")
+        SetProgress(10, "Validando rutas")
         RecalculateOutputPaths(forceOutputFolder:=False)
 
-        SetProgress(60, "Calculando nombre DFT seguro...")
+        SetProgress(25, "Preparando carpeta de salida")
         RecalculateDraftPreview()
 
-        SetProgress(85, "Comprobando numeración disponible...")
-        AppendLog("Fase actual: solo previsualizacion de rutas. No se crea ningun DFT.")
-        AppendLog("Modelo=" & txtModelPath.Text.Trim())
-        AppendLog("Plantilla DFT=" & txtTemplateDftPath.Text.Trim())
-        AppendLog("Plantilla limpia=" & txtCleanTemplateDftPath.Text.Trim())
-        AppendLog("Carpeta salida=" & txtOutputFolder.Text.Trim())
-        AppendLog("Futuro DFT seguro=" & txtDraftOutputPreview.Text.Trim())
+        Dim logger As New AppLogger()
+        Dim engine As New ViewPlacementEngine(logger)
+        Dim options As New ViewPlacementOptions() With {
+            .ModelPath = txtModelPath.Text.Trim(),
+            .MainTemplateDftPath = txtTemplateDftPath.Text.Trim(),
+            .CleanTemplateDftPath = txtCleanTemplateDftPath.Text.Trim(),
+            .OutputFolder = txtOutputFolder.Text.Trim(),
+            .AllowOverwrite = False,
+            .AskBeforeOverwrite = True,
+            .SaveDraft = True,
+            .KeepDraftOpen = True,
+            .OpenSolidEdgeVisible = True
+        }
+
+        AppendLog("Creando DFT vacio desde plantilla...")
+        AppendLog("Modelo=" & options.ModelPath)
+        AppendLog("Plantilla DFT=" & options.MainTemplateDftPath)
+        AppendLog("Plantilla limpia=" & options.CleanTemplateDftPath)
+        AppendLog("Carpeta salida=" & options.OutputFolder)
         AppendLog("AllowOverwrite=False")
         AppendLog("AskBeforeOverwrite=True")
+        AppendLog("KeepDraftOpen=True")
+        AppendLog("")
 
-        If hasWarnings Then
-            SetProgress(100, "Previsualización finalizada con avisos")
+        SetProgress(40, "Conectando con Solid Edge")
+        SetProgress(60, "Creando DFT desde plantilla")
+        Dim result As ViewPlacementResult = engine.GenerateDraftViewsOnly(options)
+        SetProgress(80, "Guardando DFT")
+
+        If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
+            txtDraftOutputPreview.Text = result.OutputDftPath
+        End If
+
+        AppendLog("Success=" & result.Success.ToString())
+        AppendLog("OutputDftPath=" & If(String.IsNullOrWhiteSpace(result.OutputDftPath), "(sin ruta)", result.OutputDftPath))
+
+        AppendLog("")
+        AppendLog("Messages:")
+        AppendLines(result.Messages)
+
+        AppendLog("")
+        AppendLog("Warnings:")
+        AppendLines(result.Warnings)
+
+        AppendLog("")
+        AppendLog("Errors:")
+        AppendLines(result.Errors)
+
+        If result.Success Then
+            SetProgress(100, "Proceso terminado")
         Else
-            SetProgress(100, "Previsualización de rutas finalizada")
+            SetProgress(100, "Proceso terminado con errores")
         End If
     End Sub
 
