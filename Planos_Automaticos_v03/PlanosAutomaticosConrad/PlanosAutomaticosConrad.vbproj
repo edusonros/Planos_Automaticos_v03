@@ -98,7 +98,9 @@
     <Compile Include="Engines\ViewPlacement\ViewPlacementEngine.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementOptions.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementResult.vb" />
-    <Compile Include="Form1.vb" />
+    <Compile Include="Form1.vb">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="Form1.Designer.vb">
       <DependentUpon>Form1.vb</DependentUpon>
       <SubType>Form</SubType>
@@ -119,6 +121,8 @@
       <DesignTimeSharedInput>True</DesignTimeSharedInput>
     </Compile>
     <Compile Include="Infrastructure\AppLogger.vb" />
+    <Compile Include="Infrastructure\AppDefaults.vb" />
+    <Compile Include="Infrastructure\OutputPathService.vb" />
     <Compile Include="Infrastructure\SolidEdgeSession.vb" />
   </ItemGroup>
   <ItemGroup>

@@ -11,4 +11,6 @@ Public Class ViewPlacementOptions
     Public Property SaveDraft As Boolean
     Public Property KeepDraftOpen As Boolean
     Public Property UseStandardScales As Boolean
+    Public Property AllowOverwrite As Boolean = False
+    Public Property AskBeforeOverwrite As Boolean = True
 End Class
