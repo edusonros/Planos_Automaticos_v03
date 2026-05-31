@@ -2,7 +2,8 @@ Imports System
 Imports System.Collections.Generic
 
 Public Class AppLogger
-    Private ReadOnly _messages As New List(Of String)()
+    Public Event MessageLogged(message As String)
+
     Private ReadOnly _logCallback As Action(Of String)
 
     Public Sub New()
@@ -12,17 +13,28 @@ Public Class AppLogger
         _logCallback = logCallback
     End Sub
 
-    Public ReadOnly Property Messages As IReadOnlyList(Of String)
-        Get
-            Return _messages.AsReadOnly()
-        End Get
-    End Property
+    Public ReadOnly Property Messages As New List(Of String)()
+    Public ReadOnly Property Warnings As New List(Of String)()
+    Public ReadOnly Property Errors As New List(Of String)()
 
     Public Sub Log(message As String)
-        _messages.Add(message)
+        Messages.Add(message)
+        RaiseLogged(message)
+    End Sub
 
-        If _logCallback IsNot Nothing Then
-            _logCallback.Invoke(message)
-        End If
+    Public Sub Warn(message As String)
+        Warnings.Add(message)
+        RaiseLogged(message)
+    End Sub
+
+    Public Sub [Error](message As String)
+        Errors.Add(message)
+        RaiseLogged(message)
+    End Sub
+
+    Private Sub RaiseLogged(message As String)
+        RaiseEvent MessageLogged(message)
+
+        If _logCallback IsNot Nothing Then _logCallback.Invoke(message)
     End Sub
 End Class

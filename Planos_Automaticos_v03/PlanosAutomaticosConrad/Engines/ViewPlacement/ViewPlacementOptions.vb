@@ -1,7 +1,14 @@
 Public Class ViewPlacementOptions
-    ' TODO: Migrar aqui las opciones reales necesarias para generar planos en Solid Edge.
-    Public Property TemplateDftPath As String
+    ' TODO: Conectar estas opciones con la logica real de Solid Edge en una fase posterior.
+    Public Property ModelPath As String
     Public Property OutputFolder As String
+    Public Property MainTemplateDftPath As String
+    Public Property CleanTemplateDftPath As String
+    Public Property PreferredSheetSize As String
     Public Property OpenSolidEdgeVisible As Boolean
     Public Property CreateIsometricView As Boolean
+    Public Property CreateFlatPatternView As Boolean
+    Public Property SaveDraft As Boolean
+    Public Property KeepDraftOpen As Boolean
+    Public Property UseStandardScales As Boolean
 End Class
