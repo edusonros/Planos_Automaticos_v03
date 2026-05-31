@@ -94,6 +94,10 @@
     <Import Include="System.Threading.Tasks" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Engines\ViewPlacement\PlacedViewInfo.vb" />
+    <Compile Include="Engines\ViewPlacement\ViewPlacementEngine.vb" />
+    <Compile Include="Engines\ViewPlacement\ViewPlacementOptions.vb" />
+    <Compile Include="Engines\ViewPlacement\ViewPlacementResult.vb" />
     <Compile Include="Form1.vb">
       <SubType>Form</SubType>
     </Compile>
@@ -116,6 +120,8 @@
       <DependentUpon>Settings.settings</DependentUpon>
       <DesignTimeSharedInput>True</DesignTimeSharedInput>
     </Compile>
+    <Compile Include="Infrastructure\AppLogger.vb" />
+    <Compile Include="Infrastructure\SolidEdgeSession.vb" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="My Project\Resources.resx">
@@ -136,6 +142,15 @@
       <LastGenOutput>Settings.Designer.vb</LastGenOutput>
     </None>
     <None Include="App.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Engines\Dimensioning\" />
+    <Folder Include="Engines\Folding\" />
+    <Folder Include="Engines\LaserCut\" />
+    <Folder Include="Engines\Machining\" />
+    <Folder Include="Engines\Metadata\" />
+    <Folder Include="Engines\Welding\" />
+    <Folder Include="UI\Tabs\" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.VisualBasic.targets" />
 </Project>
