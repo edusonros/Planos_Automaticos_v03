@@ -81,14 +81,6 @@ Public Class ViewPlacementEngine
                 Return result
             End If
 
-            AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][TRY] " & options.MainTemplateDftPath)
-            draft = CreateDraftFromTemplate(session.ApplicationObject, options.MainTemplateDftPath)
-            If draft Is Nothing Then
-                Throw New InvalidOperationException("Solid Edge no devolvio un DraftDocument final.")
-            End If
-            ActivateDocument(draft)
-            AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][OK]")
-
             Dim winner As BaseViewCandidate = SelectBaseViewCandidate(session.ApplicationObject, options, result)
             If winner Is Nothing Then
                 Throw New InvalidOperationException("No se pudo seleccionar una vista base valida.")
@@ -99,61 +91,30 @@ Public Class ViewPlacementEngine
             result.BaseVisibleArea = winner.Area
             result.BaseSelectionReason = winner.SelectionReason
 
-            AddMessage(result, "[DFT][FINAL][REACTIVATE][TRY]")
-            If ReactivateDraft(draft) Then
-                AddMessage(result, "[DFT][FINAL][REACTIVATE][OK]")
-            Else
-                AddWarning(result, "[DFT][FINAL][REACTIVATE][WARN] no_se_pudo_reactivar_explicitamente")
+            Dim layoutEngine As New LayoutEngine(_logger)
+            Dim templateEvaluations As List(Of TemplateLayoutEvaluation) = EvaluateTemplates(session.ApplicationObject, layoutEngine, options, winner, result)
+            If templateEvaluations.Count = 0 Then
+                Throw New InvalidOperationException("No se pudo evaluar ningun formato de hoja.")
             End If
 
-            Dim finalSheet As Object = CallByName(draft, "ActiveSheet", CallType.Get)
-            If finalSheet Is Nothing Then
-                Throw New InvalidOperationException("No se pudo obtener la hoja activa del DFT final.")
-            End If
-            AddMessage(result, "[DFT][FINAL][SHEET][OK]")
-
-            Dim finalDrawingViews As Object = CallByName(finalSheet, "DrawingViews", CallType.Get)
-            If finalDrawingViews Is Nothing Then
-                Throw New InvalidOperationException("No se pudo obtener DrawingViews del DFT final.")
-            End If
-            AddMessage(result, "[DFT][FINAL][DRAWINGVIEWS][OK]")
-
-            Dim modelLink As Object = AddModelLink(draft, options.ModelPath)
-            Dim baseView As Object = InsertDefinitiveBaseView(finalDrawingViews, modelLink, options.ModelPath, winner, result)
-            If baseView Is Nothing Then
-                AddError(result, "[VIEW][BASE][WINNER_INSERT_FAIL] orientation=" & winner.OrientationName)
-                Dim nextCandidate As BaseViewCandidate = GetNextCandidateAfterWinner(winner, result)
-                If nextCandidate IsNot Nothing Then
-                    AddMessage(result, "[VIEW][BASE][TRY_NEXT_CANDIDATE] orientation=" & nextCandidate.OrientationName & " reason=winner_insert_failed")
-                    baseView = InsertDefinitiveBaseView(finalDrawingViews, modelLink, options.ModelPath, nextCandidate, result)
-                    If baseView Is Nothing Then
-                        Throw New InvalidOperationException("No se pudo insertar la vista base definitiva.")
-                    End If
-                    winner = nextCandidate
-                Else
-                    Throw New InvalidOperationException("No se pudo insertar la vista base definitiva.")
-                End If
+            Dim successfulProfile As SheetLayoutProfile = Nothing
+            draft = TryBuildFinalDraft(session.ApplicationObject, templateEvaluations, options, winner, result, successfulProfile)
+            If draft Is Nothing OrElse successfulProfile Is Nothing Then
+                Throw New InvalidOperationException("No existe ningun formato valido con las vistas dentro del area libre y del borde.")
             End If
 
-            Dim rotationDegrees As Double = OrientBaseViewForHorizontalSheet(baseView, winner, result)
-            result.BaseRotationDegrees = rotationDegrees
-
-            Dim placed As PlacedViewInfo = BuildPlacedViewInfo(baseView, winner, rotationDegrees, result)
-            result.PlacedViews.Add(placed)
-            AddMessage(result, "[VIEW][BASE][PLACED] " & placed.OrientationName & " area=" & FormatNumberInvariant(placed.Width * placed.Height))
-
-            Dim createdRight As Boolean = False
-            Dim createdBelow As Boolean = False
-            InsertProjectedViews(session.ApplicationObject, finalDrawingViews, baseView, placed, result, createdRight, createdBelow)
-
-            Dim partsListEngine As New PartsListEngine(_logger)
-            partsListEngine.EnsurePartList(draft, finalSheet, baseView, result.PlacedViews, result)
+            result.UsedTemplatePath = successfulProfile.TemplatePath
+            result.SelectedTemplateFormat = successfulProfile.FormatName
 
             AddMessage(result, "[DFT][SAVE][TRY] " & outputDftPath)
             CallByName(draft, "SaveAs", CallType.Method, outputDftPath)
             AddMessage(result, "[DFT][SAVE][OK] " & outputDftPath)
             saved = True
-            result.Success = True
+            result.Success = result.LayoutBorderClear AndAlso
+                             result.LayoutInsideFreeAreaMain AndAlso
+                             result.LayoutInsideFreeAreaRight AndAlso
+                             result.LayoutInsideFreeAreaBelow AndAlso
+                             result.LayoutReservedZonesClear
         Catch ex As Exception
             result.Success = False
             AddError(result, ex.Message)
@@ -217,6 +178,207 @@ Public Class ViewPlacementEngine
         AddMessage(result, "[OUT][FOLDER][CREATE][TRY] " & outputFolder)
         Directory.CreateDirectory(outputFolder)
         AddMessage(result, "[OUT][FOLDER][CREATE][OK] " & outputFolder)
+    End Sub
+
+    Private Function EvaluateTemplates(app As Object,
+                                       layoutEngine As LayoutEngine,
+                                       options As ViewPlacementOptions,
+                                       winner As BaseViewCandidate,
+                                       result As ViewPlacementResult) As List(Of TemplateLayoutEvaluation)
+        Dim probeDraft As Object = Nothing
+
+        Try
+            AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][TRY] " & options.MainTemplateDftPath)
+            probeDraft = CreateDraftFromTemplate(app, options.MainTemplateDftPath)
+            If probeDraft Is Nothing Then
+                Throw New InvalidOperationException("Solid Edge no devolvio un DraftDocument de evaluacion.")
+            End If
+            ActivateDocument(probeDraft)
+            AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][OK]")
+
+            Dim probeViews As Dictionary(Of String, Object) = Nothing
+            BuildViewsOnDraft(app, probeDraft, options.ModelPath, winner, result, probeViews)
+
+            Return layoutEngine.EvaluateTemplateCandidates(options.ModelPath, probeViews, options.MainTemplateDftPath, result)
+        Finally
+            If probeDraft IsNot Nothing Then
+                Try
+                    AddMessage(result, "[DFT][CLOSE][TRY]")
+                    CallByName(probeDraft, "Close", CallType.Method, False)
+                    AddMessage(result, "[DFT][CLOSE][OK]")
+                Catch ex As Exception
+                    AddWarning(result, "[DFT][CLOSE][WARN] " & ex.Message)
+                End Try
+            End If
+        End Try
+    End Function
+
+    Private Function TryBuildFinalDraft(app As Object,
+                                        evaluations As List(Of TemplateLayoutEvaluation),
+                                        options As ViewPlacementOptions,
+                                        winner As BaseViewCandidate,
+                                        result As ViewPlacementResult,
+                                        ByRef successfulProfile As SheetLayoutProfile) As Object
+        Dim ordered As List(Of TemplateLayoutEvaluation) = evaluations.
+            Where(Function(e) e IsNot Nothing AndAlso e.Profile IsNot Nothing).
+            OrderByDescending(Function(e) e.IsValid).
+            ThenByDescending(Function(e) e.StandardScale).
+            ThenBy(Function(e) e.Profile.FormatPriority).
+            ThenByDescending(Function(e) e.VisibleArea).
+            ToList()
+
+        For Each evaluation In ordered
+            If Not File.Exists(evaluation.Profile.TemplatePath) Then
+                Continue For
+            End If
+
+            If Not evaluation.IsValid Then
+                AddWarning(result, "[TEMPLATE][REJECTED] format=" & evaluation.Profile.FormatName & " reason=" & evaluation.Reason)
+                Continue For
+            End If
+
+            Dim draft As Object = Nothing
+            Try
+                ResetAttemptState(result, evaluation.Profile)
+                AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][TRY] " & evaluation.Profile.TemplatePath)
+                draft = CreateDraftFromTemplate(app, evaluation.Profile.TemplatePath)
+                If draft Is Nothing Then
+                    Throw New InvalidOperationException("Solid Edge no devolvio un DraftDocument final.")
+                End If
+                ActivateDocument(draft)
+                AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][OK]")
+
+                Dim layoutViews As Dictionary(Of String, Object) = Nothing
+                Dim finalSheet As Object = Nothing
+                BuildViewsOnDraft(app, draft, options.ModelPath, winner, result, layoutViews, finalSheet)
+
+                Dim partsListEngine As New PartsListEngine(_logger)
+                partsListEngine.EnsurePartList(draft, finalSheet, layoutViews("Base"), result.PlacedViews, result, evaluation.Profile)
+
+                Dim layoutEngine As New LayoutEngine(_logger)
+                Dim layoutOk As Boolean = layoutEngine.OptimizeMainViews(app, layoutViews, result, options.ModelPath, evaluation.Profile)
+                If Not layoutOk Then
+                    AddWarning(result, "[TEMPLATE][REJECTED] format=" & evaluation.Profile.FormatName & " reason=layout_invalid_after_apply")
+                    CloseDraftQuietly(draft, result)
+                    draft = Nothing
+                    Continue For
+                End If
+
+                successfulProfile = evaluation.Profile
+                result.SelectedTemplateReason = evaluation.SelectionReason
+                AddMessage(result, "[TEMPLATE][SELECTED] format=" & evaluation.Profile.FormatName &
+                           " scale=" & result.SelectedScale.ToString(CultureInfo.InvariantCulture) &
+                           " reason=final_valid_layout")
+                Return draft
+            Catch ex As Exception
+                AddWarning(result, "[TEMPLATE][REJECTED] format=" & evaluation.Profile.FormatName & " reason=" & ex.Message)
+                If draft IsNot Nothing Then
+                    CloseDraftQuietly(draft, result)
+                    draft = Nothing
+                End If
+            End Try
+        Next
+
+        Return Nothing
+    End Function
+
+    Private Sub BuildViewsOnDraft(app As Object,
+                                  draft As Object,
+                                  modelPath As String,
+                                  ByRef winner As BaseViewCandidate,
+                                  result As ViewPlacementResult,
+                                  ByRef layoutViews As Dictionary(Of String, Object),
+                                  Optional ByRef finalSheet As Object = Nothing)
+        AddMessage(result, "[DFT][FINAL][REACTIVATE][TRY]")
+        If ReactivateDraft(draft) Then
+            AddMessage(result, "[DFT][FINAL][REACTIVATE][OK]")
+        Else
+            AddWarning(result, "[DFT][FINAL][REACTIVATE][WARN] no_se_pudo_reactivar_explicitamente")
+        End If
+
+        finalSheet = CallByName(draft, "ActiveSheet", CallType.Get)
+        If finalSheet Is Nothing Then
+            Throw New InvalidOperationException("No se pudo obtener la hoja activa del DFT final.")
+        End If
+        AddMessage(result, "[DFT][FINAL][SHEET][OK]")
+
+        Dim finalDrawingViews As Object = CallByName(finalSheet, "DrawingViews", CallType.Get)
+        If finalDrawingViews Is Nothing Then
+            Throw New InvalidOperationException("No se pudo obtener DrawingViews del DFT final.")
+        End If
+        AddMessage(result, "[DFT][FINAL][DRAWINGVIEWS][OK]")
+
+        Dim modelLink As Object = AddModelLink(draft, modelPath)
+        Dim baseView As Object = InsertDefinitiveBaseView(finalDrawingViews, modelLink, modelPath, winner, result)
+        If baseView Is Nothing Then
+            AddError(result, "[VIEW][BASE][WINNER_INSERT_FAIL] orientation=" & winner.OrientationName)
+            Dim nextCandidate As BaseViewCandidate = GetNextCandidateAfterWinner(winner, result)
+            If nextCandidate IsNot Nothing Then
+                AddMessage(result, "[VIEW][BASE][TRY_NEXT_CANDIDATE] orientation=" & nextCandidate.OrientationName & " reason=winner_insert_failed")
+                baseView = InsertDefinitiveBaseView(finalDrawingViews, modelLink, modelPath, nextCandidate, result)
+                If baseView Is Nothing Then
+                    Throw New InvalidOperationException("No se pudo insertar la vista base definitiva.")
+                End If
+                winner = nextCandidate
+            Else
+                Throw New InvalidOperationException("No se pudo insertar la vista base definitiva.")
+            End If
+        End If
+
+        Dim rotationDegrees As Double = OrientBaseViewForHorizontalSheet(baseView, winner, result)
+        result.BaseRotationDegrees = rotationDegrees
+
+        Dim placed As PlacedViewInfo = BuildPlacedViewInfo(baseView, winner, rotationDegrees, result)
+        result.PlacedViews.Add(placed)
+        AddMessage(result, "[VIEW][BASE][PLACED] " & placed.OrientationName & " area=" & FormatNumberInvariant(placed.Width * placed.Height))
+
+        Dim createdRight As Boolean = False
+        Dim createdBelow As Boolean = False
+        InsertProjectedViews(app, finalDrawingViews, baseView, placed, result, createdRight, createdBelow)
+
+        layoutViews = New Dictionary(Of String, Object)(StringComparer.OrdinalIgnoreCase) From {
+            {"Base", baseView},
+            {"Right", GetViewObjectByRole("Right", finalDrawingViews, result)},
+            {"Below", GetViewObjectByRole("Below", finalDrawingViews, result)}
+        }
+    End Sub
+
+    Private Sub ResetAttemptState(result As ViewPlacementResult, profile As SheetLayoutProfile)
+        result.PlacedViews = New List(Of PlacedViewInfo)()
+        result.ReservedZones = New List(Of ReservedZone)()
+        result.PartsListCreated = False
+        result.PartsListUpdated = False
+        result.PartsListMethodUsed = String.Empty
+        result.PartsListSavedSettings = String.Empty
+        result.PartsListTableStyle = String.Empty
+        result.PartsListRows = 0
+        result.PartsListColumns = 0
+        result.PartsListZone = Nothing
+        result.LayoutWinnerName = String.Empty
+        result.LayoutVisibleArea = 0.0
+        result.LayoutInsideFreeAreaMain = False
+        result.LayoutInsideFreeAreaRight = False
+        result.LayoutInsideFreeAreaBelow = False
+        result.LayoutBorderClear = False
+        result.LayoutReservedZonesClear = False
+        result.LayoutOverlapClear = False
+        result.BaseCandidateScale = 0.0
+        result.SelectedScale = BaseScale
+        result.SelectedScaleRaw = 0.0
+        result.PromotionApplied = False
+        result.PromotionFromScale = 0.0
+        result.UsedTemplatePath = profile.TemplatePath
+        result.SelectedTemplateFormat = profile.FormatName
+    End Sub
+
+    Private Sub CloseDraftQuietly(draft As Object, result As ViewPlacementResult)
+        Try
+            AddMessage(result, "[DFT][CLOSE][TRY]")
+            CallByName(draft, "Close", CallType.Method, False)
+            AddMessage(result, "[DFT][CLOSE][OK]")
+        Catch ex As Exception
+            AddWarning(result, "[DFT][CLOSE][WARN] " & ex.Message)
+        End Try
     End Sub
 
     Private Function SelectBaseViewCandidate(app As Object, options As ViewPlacementOptions, result As ViewPlacementResult) As BaseViewCandidate
@@ -785,6 +947,23 @@ Public Class ViewPlacementEngine
         Catch
             Return String.Empty
         End Try
+    End Function
+
+    Private Function GetViewObjectByRole(viewRole As String, drawingViews As Object, result As ViewPlacementResult) As Object
+        Dim placed As PlacedViewInfo = result.PlacedViews.LastOrDefault(Function(p) String.Equals(p.ViewRole, viewRole, StringComparison.OrdinalIgnoreCase))
+        If placed Is Nothing Then Return Nothing
+
+        Try
+            For Each view As Object In drawingViews
+                Dim viewName As String = SafeGetString(view, "Name")
+                If String.Equals(viewName, placed.ViewName, StringComparison.OrdinalIgnoreCase) Then
+                    Return view
+                End If
+            Next
+        Catch
+        End Try
+
+        Return Nothing
     End Function
 
     Private Function FormatNumberInvariant(value As Double) As String

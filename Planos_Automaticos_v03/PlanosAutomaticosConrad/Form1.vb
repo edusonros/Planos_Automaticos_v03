@@ -12,6 +12,7 @@ Public Class Form1
         WarnIfMissingDefaultTemplate("Plantilla A3", AppDefaults.DefaultA3Template)
         WarnIfMissingDefaultTemplate("Plantilla A4", AppDefaults.DefaultA4Template)
         WarnIfMissingDefaultTemplate("Plantilla A2", AppDefaults.DefaultA2Template)
+        WarnIfMissingDefaultTemplate("Plantilla A1", AppDefaults.DefaultA1Template)
         WarnIfMissingDefaultTemplate("Plantilla limpia", AppDefaults.DefaultCleanTemplate)
     End Sub
 
@@ -134,7 +135,7 @@ Public Class Form1
             .OpenSolidEdgeVisible = True
         }
 
-        AppendLog("Creando DFT con vistas y Part List...")
+        AppendLog("Creando DFT con vistas optimizadas...")
         AppendLog("Modelo=" & options.ModelPath)
         AppendLog("Plantilla DFT=" & options.MainTemplateDftPath)
         AppendLog("Plantilla limpia=" & options.CleanTemplateDftPath)
@@ -156,7 +157,22 @@ Public Class Form1
         AppendLog("Success=" & result.Success.ToString())
         AppendLog("OutputDftPath=" & If(String.IsNullOrWhiteSpace(result.OutputDftPath), "(sin ruta)", result.OutputDftPath))
         AppendLog("SelectedBaseOrientation=" & If(String.IsNullOrWhiteSpace(result.SelectedBaseOrientation), "(sin orientacion)", result.SelectedBaseOrientation))
+        AppendLog("TemplateUsed=" & If(String.IsNullOrWhiteSpace(result.UsedTemplatePath), "(sin template)", result.UsedTemplatePath))
+        AppendLog("TemplateFormat=" & If(String.IsNullOrWhiteSpace(result.SelectedTemplateFormat), "(sin formato)", result.SelectedTemplateFormat))
+        AppendLog("TemplateReason=" & If(String.IsNullOrWhiteSpace(result.SelectedTemplateReason), "(sin motivo)", result.SelectedTemplateReason))
+        AppendLog("LongAsmDetected=" & result.LongAsmDetected.ToString())
+        AppendLog("LongAsmRatio=" & result.LongAsmRatio.ToString(CultureInfo.InvariantCulture))
+        AppendLog("BaseCandidateScale=" & result.BaseCandidateScale.ToString(CultureInfo.InvariantCulture))
         AppendLog("SelectedScale=" & result.SelectedScale.ToString(CultureInfo.InvariantCulture))
+        AppendLog("PromotionApplied=" & result.PromotionApplied.ToString())
+        AppendLog("PromotionFromScale=" & result.PromotionFromScale.ToString(CultureInfo.InvariantCulture))
+        AppendLog("LayoutWinner=" & If(String.IsNullOrWhiteSpace(result.LayoutWinnerName), "(sin layout)", result.LayoutWinnerName))
+        AppendLog("SelectedScaleRaw=" & result.SelectedScaleRaw.ToString(CultureInfo.InvariantCulture))
+        AppendLog("LayoutVisibleArea=" & result.LayoutVisibleArea.ToString(CultureInfo.InvariantCulture))
+        AppendLog("InsideFreeArea Main=" & result.LayoutInsideFreeAreaMain.ToString() & " Right=" & result.LayoutInsideFreeAreaRight.ToString() & " Below=" & result.LayoutInsideFreeAreaBelow.ToString())
+        AppendLog("BorderClear=" & result.LayoutBorderClear.ToString())
+        AppendLog("ReservedZonesClear=" & result.LayoutReservedZonesClear.ToString())
+        AppendLog("OverlapClear=" & result.LayoutOverlapClear.ToString())
         AppendLog("PartsListCreated=" & result.PartsListCreated.ToString())
         AppendLog("PartsListUpdated=" & result.PartsListUpdated.ToString())
         AppendLog("PartsListMethodUsed=" & If(String.IsNullOrWhiteSpace(result.PartsListMethodUsed), "(sin metodo)", result.PartsListMethodUsed))
@@ -164,6 +180,10 @@ Public Class Form1
         AppendLog("PartsListSavedSettings=" & If(String.IsNullOrWhiteSpace(result.PartsListSavedSettings), "(sin settings)", result.PartsListSavedSettings))
         AppendLog("PartsListRows=" & result.PartsListRows.ToString(CultureInfo.InvariantCulture))
         AppendLog("PartsListColumns=" & result.PartsListColumns.ToString(CultureInfo.InvariantCulture))
+
+        AppendLog("")
+        AppendLog("TemplateEvaluations:")
+        AppendLines(result.TemplateEvaluations)
 
         AppendLog("")
         AppendLog("PlacedViews:")
@@ -219,7 +239,9 @@ Public Class Form1
                message.StartsWith("[VIEW][FOLD][ENTER]", StringComparison.OrdinalIgnoreCase) Then
             SetProgress(60, "Insertando vistas")
         ElseIf message.StartsWith("[PARTSLIST][ENTER]", StringComparison.OrdinalIgnoreCase) Then
-            SetProgress(75, "Insertando/actualizando Part List")
+            SetProgress(70, "Insertando Part List / zonas")
+        ElseIf message.StartsWith("[VIEWLAYOUT][ENTER] Optimize layout in free template area", StringComparison.OrdinalIgnoreCase) Then
+            SetProgress(80, "Optimizando layout en área libre")
         ElseIf message.StartsWith("[DFT][SAVE][TRY]", StringComparison.OrdinalIgnoreCase) Then
             SetProgress(90, "Guardando DFT")
         End If

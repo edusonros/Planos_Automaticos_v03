@@ -6,16 +6,11 @@ Public Class PartsListEngine
     Private Const PreferredSavedSettings As String = "PART_LIST"
     Private Const PreferredTableStyle As String = "PART_LIST"
     Private Const DefaultOriginX As Double = 0.01
-    Private Const DefaultOriginY As Double = 0.287
+    Private Const DefaultOriginOffsetFromBottom As Double = 0.01
     Private Const MeasuredWidth As Double = 0.278
     Private Const MeasuredHeight As Double = 0.0105
-    Private Const FallbackMinX As Double = DefaultOriginX
-    Private Const FallbackMinY As Double = DefaultOriginY - MeasuredHeight
-    Private Const FallbackMaxX As Double = DefaultOriginX + MeasuredWidth
-    Private Const FallbackMaxY As Double = DefaultOriginY
-    Private Const BorderSheetWidth As Double = 0.42
-    Private Const BorderSheetHeight As Double = 0.297
-    Private Const BorderMargin As Double = 0.005
+    Private Const PartListTopOffset As Double = 0.01
+    Private Const PartListBottomOffset As Double = 0.0205
 
     Private ReadOnly _logger As AppLogger
 
@@ -31,14 +26,14 @@ Public Class PartsListEngine
                                    sheet As Object,
                                    baseView As Object,
                                    placedViews As IList(Of PlacedViewInfo),
-                                   result As ViewPlacementResult) As Boolean
+                                   result As ViewPlacementResult,
+                                   profile As SheetLayoutProfile) As Boolean
         LogMessage("[PARTSLIST][ENTER]")
 
-        RegisterFixedZones(result)
+        ApplyZonesToResult(result, BuildDefaultReservedZones(profile), includeLogs:=True)
 
         If draft Is Nothing OrElse sheet Is Nothing Then
             LogWarning("[PARTSLIST][SUMMARY] success=False reason=draft_or_sheet_missing")
-            SetPartListFallbackZone(result, "sheet_missing")
             Return False
         End If
 
@@ -49,7 +44,6 @@ Public Class PartsListEngine
         referenceView = SelectReferenceView(sheet, baseView, placedViews, selectedRole, selectedArea)
         If referenceView Is Nothing Then
             LogWarning("[PARTSLIST][SUMMARY] success=False reason=reference_view_missing")
-            SetPartListFallbackZone(result, "reference_view_missing")
             Return False
         End If
 
@@ -60,7 +54,6 @@ Public Class PartsListEngine
         Dim partsLists As Object = GetPartsListsCollection(draft)
         If partsLists Is Nothing Then
             LogWarning("[PARTSLIST][SUMMARY] success=False reason=collection_missing")
-            SetPartListFallbackZone(result, "collection_missing")
             Return False
         End If
 
@@ -85,7 +78,6 @@ Public Class PartsListEngine
             LogMessage("[PARTSLIST][ADD][OK]")
         ElseIf existingCount = 0 Then
             LogWarning("[PARTSLIST][ADD][FAIL]")
-            SetPartListFallbackZone(result, "creation_failed")
             LogMessage("[PARTSLIST][SUMMARY] success=False")
             Return False
         End If
@@ -102,21 +94,60 @@ Public Class PartsListEngine
         Dim updated As Boolean = UpdatePartList(partList)
         result.PartsListUpdated = updated
 
-        SetPartListOrigin(partList, DefaultOriginX, DefaultOriginY)
+        SetPartListOrigin(partList, profile)
 
         Dim zone As ReservedZone = MeasurePartListZone(partList)
         If zone Is Nothing Then
-            zone = BuildFallbackPartListZone("fallback_measure")
+            zone = BuildFallbackPartListZone(profile, "fallback_measure")
         End If
 
         result.PartsListZone = zone
-        AddOrReplaceZone(result, zone)
-        LogMessage("[ZONE][PARTSLIST] " & zone.ToLogString())
+        ApplyZonesToResult(result, BuildDefaultReservedZones(profile, zone), includeLogs:=True)
 
         AuditPartList(partList, result)
         LogMessage("[PARTSLIST][SUMMARY] success=" & (partList IsNot Nothing).ToString())
 
         Return partList IsNot Nothing
+    End Function
+
+    Public Function BuildDefaultReservedZones(profile As SheetLayoutProfile,
+                                              Optional partListZone As ReservedZone = Nothing) As List(Of ReservedZone)
+        Dim effectiveProfile As SheetLayoutProfile = If(profile, SheetLayoutProfile.CreateA3())
+        Dim zones As New List(Of ReservedZone)()
+
+        Dim effectivePartList As ReservedZone = If(partListZone, BuildFallbackPartListZone(effectiveProfile, "fallback_profile"))
+        zones.Add(effectivePartList)
+
+        zones.Add(New ReservedZone() With {
+            .ZoneName = "TITLEBLOCK",
+            .MinX = effectiveProfile.SheetWidth - 0.17,
+            .MinY = effectiveProfile.SheetHeight - 0.052,
+            .MaxX = effectiveProfile.SheetWidth - 0.005,
+            .MaxY = effectiveProfile.SheetHeight - 0.005,
+            .Notes = "approx"
+        })
+
+        zones.Add(New ReservedZone() With {
+            .ZoneName = "REVISION",
+            .MinX = effectiveProfile.SheetWidth - 0.21,
+            .MinY = effectiveProfile.SheetHeight - 0.037,
+            .MaxX = effectiveProfile.SheetWidth - 0.1,
+            .MaxY = effectiveProfile.SheetHeight - 0.005,
+            .Notes = "approx"
+        })
+
+        zones.Add(New ReservedZone() With {
+            .ZoneName = "BORDER",
+            .MinX = effectiveProfile.SafeMinX,
+            .MinY = effectiveProfile.SafeMinY,
+            .MaxX = effectiveProfile.SafeMaxX,
+            .MaxY = effectiveProfile.SafeMaxY,
+            .Notes = "sheetApproxW=" & FormatInvariant(effectiveProfile.SheetWidth) &
+                     " sheetApproxH=" & FormatInvariant(effectiveProfile.SheetHeight) &
+                     " margin=" & FormatInvariant(effectiveProfile.SafeMargin)
+        })
+
+        Return zones
     End Function
 
     Private Function SelectReferenceView(sheet As Object,
@@ -248,14 +279,18 @@ Public Class PartsListEngine
         Return False
     End Function
 
-    Private Sub SetPartListOrigin(partList As Object, x As Double, y As Double)
+    Private Sub SetPartListOrigin(partList As Object, profile As SheetLayoutProfile)
         If partList Is Nothing Then Exit Sub
 
-        LogMessage("[PARTSLIST][ORIGIN][SET] x=" & FormatInvariant(x) & " y=" & FormatInvariant(y))
+        Dim effectiveProfile As SheetLayoutProfile = If(profile, SheetLayoutProfile.CreateA3())
+        Dim targetX As Double = DefaultOriginX
+        Dim targetY As Double = effectiveProfile.SheetHeight - DefaultOriginOffsetFromBottom
 
-        If Not (TryInvokeMethod(partList, "SetOrigin", x, y) OrElse
-                TrySetProperty(partList, "OriginX", x, "OriginY", y) OrElse
-                TrySetProperty(partList, "XOrigin", x, "YOrigin", y)) Then
+        LogMessage("[PARTSLIST][ORIGIN][SET] x=" & FormatInvariant(targetX) & " y=" & FormatInvariant(targetY))
+
+        If Not (TryInvokeMethod(partList, "SetOrigin", targetX, targetY) OrElse
+                TrySetProperty(partList, "OriginX", targetX, "OriginY", targetY) OrElse
+                TrySetProperty(partList, "XOrigin", targetX, "YOrigin", targetY)) Then
             LogWarning("[PARTSLIST][ORIGIN][WARN] no_se_pudo_posicionar")
         End If
 
@@ -359,74 +394,46 @@ Public Class PartsListEngine
                    " tableStyle=" & If(String.IsNullOrWhiteSpace(result.PartsListTableStyle), "?", result.PartsListTableStyle))
     End Sub
 
-    Private Sub RegisterFixedZones(result As ViewPlacementResult)
-        Dim titleBlock As New ReservedZone() With {
-            .ZoneName = "TITLEBLOCK",
-            .MinX = 0.25,
-            .MinY = 0.245,
-            .MaxX = 0.415,
-            .MaxY = 0.292,
-            .Notes = "approx"
-        }
-        AddOrReplaceZone(result, titleBlock)
-        LogMessage("[ZONE][TITLEBLOCK] " & titleBlock.ToLogString())
+    Private Function BuildFallbackPartListZone(profile As SheetLayoutProfile, notes As String) As ReservedZone
+        Dim effectiveProfile As SheetLayoutProfile = If(profile, SheetLayoutProfile.CreateA3())
+        Dim minX As Double = DefaultOriginX
+        Dim minY As Double = effectiveProfile.SheetHeight - PartListBottomOffset
+        Dim maxX As Double = Math.Min(effectiveProfile.SheetWidth - DefaultOriginX, DefaultOriginX + MeasuredWidth)
+        Dim maxY As Double = effectiveProfile.SheetHeight - PartListTopOffset
 
-        Dim revision As New ReservedZone() With {
-            .ZoneName = "REVISION",
-            .MinX = 0.21,
-            .MinY = 0.26,
-            .MaxX = 0.32,
-            .MaxY = 0.292,
-            .Notes = "approx"
-        }
-        AddOrReplaceZone(result, revision)
-        LogMessage("[ZONE][REVISION] " & revision.ToLogString())
-
-        Dim border As New ReservedZone() With {
-            .ZoneName = "BORDER",
-            .MinX = BorderMargin,
-            .MinY = BorderMargin,
-            .MaxX = BorderSheetWidth - BorderMargin,
-            .MaxY = BorderSheetHeight - BorderMargin,
-            .Notes = "sheetApproxW=" & FormatInvariant(BorderSheetWidth) &
-                     " sheetApproxH=" & FormatInvariant(BorderSheetHeight) &
-                     " margin=" & FormatInvariant(BorderMargin)
-        }
-        AddOrReplaceZone(result, border)
-        LogMessage("[ZONE][BORDER] sheetApproxW=" & FormatInvariant(BorderSheetWidth) &
-                   " sheetApproxH=" & FormatInvariant(BorderSheetHeight) &
-                   " margin=" & FormatInvariant(BorderMargin))
-    End Sub
-
-    Private Sub SetPartListFallbackZone(result As ViewPlacementResult, notes As String)
-        Dim zone As ReservedZone = BuildFallbackPartListZone(notes)
-        result.PartsListZone = zone
-        AddOrReplaceZone(result, zone)
-        LogMessage("[ZONE][PARTSLIST] " & zone.ToLogString())
-    End Sub
-
-    Private Function BuildFallbackPartListZone(notes As String) As ReservedZone
         Return New ReservedZone() With {
             .ZoneName = "PARTSLIST",
-            .MinX = FallbackMinX,
-            .MinY = FallbackMinY,
-            .MaxX = FallbackMaxX,
-            .MaxY = FallbackMaxY,
+            .MinX = minX,
+            .MinY = minY,
+            .MaxX = maxX,
+            .MaxY = maxY,
             .Notes = notes & "_measured_278x10.5mm"
         }
     End Function
 
-    Private Sub AddOrReplaceZone(result As ViewPlacementResult, zone As ReservedZone)
+    Private Sub ApplyZonesToResult(result As ViewPlacementResult, zones As IEnumerable(Of ReservedZone), includeLogs As Boolean)
         If result.ReservedZones Is Nothing Then
             result.ReservedZones = New List(Of ReservedZone)()
         End If
 
-        Dim existing As ReservedZone = result.ReservedZones.FirstOrDefault(Function(z) String.Equals(z.ZoneName, zone.ZoneName, StringComparison.OrdinalIgnoreCase))
-        If existing IsNot Nothing Then
-            result.ReservedZones.Remove(existing)
-        End If
+        For Each zone In zones
+            Dim existing As ReservedZone = result.ReservedZones.FirstOrDefault(Function(z) String.Equals(z.ZoneName, zone.ZoneName, StringComparison.OrdinalIgnoreCase))
+            If existing IsNot Nothing Then
+                result.ReservedZones.Remove(existing)
+            End If
 
-        result.ReservedZones.Add(zone)
+            result.ReservedZones.Add(zone)
+
+            If includeLogs Then
+                If String.Equals(zone.ZoneName, "BORDER", StringComparison.OrdinalIgnoreCase) Then
+                    LogMessage("[ZONE][BORDER] sheetApproxW=" & FormatInvariant(zone.MaxX - zone.MinX + 2 * 0.005) &
+                               " sheetApproxH=" & FormatInvariant(zone.MaxY - zone.MinY + 2 * 0.005) &
+                               " margin=0.005")
+                Else
+                    LogMessage("[ZONE][" & zone.ZoneName & "] " & zone.ToLogString())
+                End If
+            End If
+        Next
     End Sub
 
     Private Function GetPartsListsCollection(draft As Object) As Object
@@ -512,6 +519,12 @@ Public Class PartsListEngine
 
     Private Function TryGetOrigin(target As Object, ByRef x As Double, ByRef y As Double) As Boolean
         Try
+            target.GetOrigin(x, y)
+            Return True
+        Catch
+        End Try
+
+        Try
             CallByName(target, "GetOrigin", CallType.Method, x, y)
             Return True
         Catch
@@ -584,7 +597,7 @@ Public Class PartsListEngine
 
     Private Function EnumerateCollection(collection As Object) As IEnumerable
         If collection Is Nothing Then
-            Return System.Linq.Enumerable.Empty(Of Object)()
+            Return Enumerable.Empty(Of Object)()
         End If
 
         Dim sourceEnumerable As IEnumerable = TryCast(collection, IEnumerable)
@@ -592,7 +605,7 @@ Public Class PartsListEngine
             Return sourceEnumerable
         End If
 
-        Return System.Linq.Enumerable.Empty(Of Object)()
+        Return Enumerable.Empty(Of Object)()
     End Function
 
     Private Function ReadNumeric(target As Object, propertyName As String) As Double

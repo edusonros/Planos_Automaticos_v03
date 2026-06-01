@@ -178,7 +178,7 @@ Partial Class Form1
         Me.btnCreateEmptyDft.Name = "btnCreateEmptyDft"
         Me.btnCreateEmptyDft.Size = New System.Drawing.Size(860, 30)
         Me.btnCreateEmptyDft.TabIndex = 14
-        Me.btnCreateEmptyDft.Text = "Crear DFT con vistas y Part List"
+        Me.btnCreateEmptyDft.Text = "Crear DFT con vistas optimizadas"
         Me.btnCreateEmptyDft.UseVisualStyleBackColor = True
         '
         'lblProgressStatus

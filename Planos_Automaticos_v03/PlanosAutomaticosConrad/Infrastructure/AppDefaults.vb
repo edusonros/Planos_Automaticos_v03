@@ -25,6 +25,12 @@ Public NotInheritable Class AppDefaults
         End Get
     End Property
 
+    Public Shared ReadOnly Property DefaultA1Template As String
+        Get
+            Return Path.Combine(TemplateRoot, "A1 Plantilla.dft")
+        End Get
+    End Property
+
     Public Shared ReadOnly Property DefaultCleanTemplate As String
         Get
             Return Path.Combine(TemplateRoot, "DXF_LIMPIO.dft")
