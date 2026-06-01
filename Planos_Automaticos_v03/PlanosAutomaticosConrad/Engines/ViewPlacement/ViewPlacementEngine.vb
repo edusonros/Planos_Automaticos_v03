@@ -1,5 +1,6 @@
 Imports System.Globalization
 Imports System.IO
+Imports System.Linq
 
 Public Class ViewPlacementEngine
     Private Const OrientationTop As Integer = 1
@@ -12,6 +13,9 @@ Public Class ViewPlacementEngine
     Private Const BaseScale As Double = 1.0
     Private Const BaseX As Double = 0.2
     Private Const BaseY As Double = 0.15
+    Private Const FoldDown As Integer = 2
+    Private Const FoldRight As Integer = 3
+    Private Const FoldProjectionMargin As Double = 0.03
 
     Private ReadOnly _logger As AppLogger
 
@@ -137,6 +141,13 @@ Public Class ViewPlacementEngine
             Dim placed As PlacedViewInfo = BuildPlacedViewInfo(baseView, winner, rotationDegrees, result)
             result.PlacedViews.Add(placed)
             AddMessage(result, "[VIEW][BASE][PLACED] " & placed.OrientationName & " area=" & FormatNumberInvariant(placed.Width * placed.Height))
+
+            Dim createdRight As Boolean = False
+            Dim createdBelow As Boolean = False
+            InsertProjectedViews(session.ApplicationObject, finalDrawingViews, baseView, placed, result, createdRight, createdBelow)
+
+            Dim partsListEngine As New PartsListEngine(_logger)
+            partsListEngine.EnsurePartList(draft, finalSheet, baseView, result.PlacedViews, result)
 
             AddMessage(result, "[DFT][SAVE][TRY] " & outputDftPath)
             CallByName(draft, "SaveAs", CallType.Method, outputDftPath)
@@ -477,34 +488,7 @@ Public Class ViewPlacementEngine
     End Sub
 
     Private Function BuildPlacedViewInfo(baseView As Object, winner As BaseViewCandidate, rotationDegrees As Double, result As ViewPlacementResult) As PlacedViewInfo
-        Dim box As ViewRangeInfo = Nothing
-        AddMessage(result, "[VIEW][BASE][RANGE][TRY]")
-
-        If TryGetViewRange(baseView, box, result) Then
-            AddMessage(result, "[VIEW][BASE][RANGE][OK] " & box.ToLogString())
-        Else
-            box = New ViewRangeInfo()
-            AddWarning(result, "[VIEW][BASE][RANGE][WARN] No se pudo leer Range final.")
-        End If
-
-        Dim viewName As String = SafeGetString(baseView, "Name")
-
-        Return New PlacedViewInfo() With {
-            .ViewName = If(String.IsNullOrWhiteSpace(viewName), "Base", viewName),
-            .ViewRole = "Base",
-            .OrientationName = winner.OrientationName,
-            .X = BaseX,
-            .Y = BaseY,
-            .Scale = BaseScale,
-            .RangeMinX = box.MinX,
-            .RangeMinY = box.MinY,
-            .RangeMaxX = box.MaxX,
-            .RangeMaxY = box.MaxY,
-            .Width = box.Width,
-            .Height = box.Height,
-            .IsIsometric = False,
-            .IsFlatPattern = False
-        }
+        Return BuildPlacedViewInfoFromRange(baseView, "Base", winner.OrientationName, BaseX, BaseY, BaseScale, "[VIEW][BASE]", result)
     End Function
 
     Private Function CreateDraftFromTemplate(app As Object, templatePath As String) As Object
@@ -550,15 +534,15 @@ Public Class ViewPlacementEngine
         End Try
     End Sub
 
-    Private Function TryGetViewRange(view As Object, ByRef box As ViewRangeInfo, result As ViewPlacementResult) As Boolean
+    Private Function TryGetViewRange(view As Object, ByRef box As ViewRangeInfo, result As ViewPlacementResult, Optional logPrefix As String = "[VIEW][RANGE]") As Boolean
         box = New ViewRangeInfo()
-        AddMessage(result, "[VIEW][RANGE][TRY]")
+        AddMessage(result, logPrefix & "[TRY]")
 
-        If TryGetViewRangeAttempt(view, box, result, "A", False) OrElse TryGetViewRangeAttempt(view, box, result, "B", True) Then
+        If TryGetViewRangeAttempt(view, box, result, "A", False, logPrefix) OrElse TryGetViewRangeAttempt(view, box, result, "B", True, logPrefix) Then
             Dim width As Double = box.Width
             Dim height As Double = box.Height
             Dim area As Double = width * height
-            AddMessage(result, "[VIEW][RANGE][VALUES] minX=" & FormatNumberInvariant(box.MinX) &
+            AddMessage(result, logPrefix & "[VALUES] minX=" & FormatNumberInvariant(box.MinX) &
                                 " minY=" & FormatNumberInvariant(box.MinY) &
                                 " maxX=" & FormatNumberInvariant(box.MaxX) &
                                 " maxY=" & FormatNumberInvariant(box.MaxY) &
@@ -616,8 +600,8 @@ Public Class ViewPlacementEngine
         Return order(winnerIndex + 1)
     End Function
 
-    Private Function TryGetViewRangeAttempt(view As Object, ByRef box As ViewRangeInfo, result As ViewPlacementResult, attemptLabel As String, useCallByName As Boolean) As Boolean
-        AddMessage(result, "[VIEW][RANGE][TRY_" & attemptLabel & "]")
+    Private Function TryGetViewRangeAttempt(view As Object, ByRef box As ViewRangeInfo, result As ViewPlacementResult, attemptLabel As String, useCallByName As Boolean, Optional logPrefix As String = "[VIEW][RANGE]") As Boolean
+        AddMessage(result, logPrefix & "[TRY_" & attemptLabel & "]")
 
         Dim x1 As Double = 0
         Dim y1 As Double = 0
@@ -635,12 +619,164 @@ Public Class ViewPlacementEngine
             box.MinY = Math.Min(y1, y2)
             box.MaxX = Math.Max(x1, x2)
             box.MaxY = Math.Max(y1, y2)
-            AddMessage(result, "[VIEW][RANGE][TRY_" & attemptLabel & "][OK]")
+            AddMessage(result, logPrefix & "[TRY_" & attemptLabel & "][OK]")
             Return True
         Catch ex As Exception
-            AddWarning(result, "[VIEW][RANGE][TRY_" & attemptLabel & "][FAIL] " & ex.Message)
+            AddWarning(result, logPrefix & "[TRY_" & attemptLabel & "][FAIL] " & ex.Message)
             Return False
         End Try
+    End Function
+
+    Private Sub InsertProjectedViews(app As Object, drawingViews As Object, baseView As Object, basePlaced As PlacedViewInfo, result As ViewPlacementResult, ByRef createdRight As Boolean, ByRef createdBelow As Boolean)
+        AddMessage(result, "[VIEW][FOLD][ENTER]")
+
+        createdRight = False
+        createdBelow = False
+
+        If baseView Is Nothing OrElse basePlaced Is Nothing Then
+            AddWarning(result, "[VIEW][FOLD][SUMMARY] createdRight=False createdBelow=False reason=base_missing")
+            Return
+        End If
+
+        Dim baseLeft As Double = Math.Min(basePlaced.RangeMinX, basePlaced.RangeMaxX)
+        Dim baseRightEdge As Double = Math.Max(basePlaced.RangeMinX, basePlaced.RangeMaxX)
+        Dim baseTop As Double = Math.Max(basePlaced.RangeMinY, basePlaced.RangeMaxY)
+        Dim baseBottom As Double = Math.Min(basePlaced.RangeMinY, basePlaced.RangeMaxY)
+
+        Dim rightTargetLeft As Double = baseRightEdge + FoldProjectionMargin
+        Dim rightTargetTop As Double = baseTop
+        Dim belowTargetLeft As Double = baseLeft
+        Dim belowTargetTop As Double = baseBottom - FoldProjectionMargin
+
+        Dim rightView As Object = InsertFoldedProjectedView(app, drawingViews, baseView, FoldRight, "Right", rightTargetLeft, rightTargetTop, result)
+        createdRight = rightView IsNot Nothing
+        If rightView IsNot Nothing Then
+            Dim rightBox As ViewRangeInfo = Nothing
+            If TryGetViewRange(rightView, rightBox, result, "[VIEW][FOLD][RIGHT][RANGE]") Then
+                AddMessage(result, "[VIEW][FOLD][RIGHT][RANGE][OK] " & rightBox.ToLogString())
+            Else
+                rightBox = New ViewRangeInfo()
+                AddWarning(result, "[VIEW][FOLD][RIGHT][RANGE][WARN] No se pudo leer Range final.")
+            End If
+            Dim rightInfo As PlacedViewInfo = BuildPlacedViewInfoFromBox(rightView, rightBox, "Right", "Right", rightTargetLeft, rightTargetTop, BaseScale, result)
+            result.PlacedViews.Add(rightInfo)
+        End If
+
+        Dim belowView As Object = InsertFoldedProjectedView(app, drawingViews, baseView, FoldDown, "Below", belowTargetLeft, belowTargetTop, result)
+        createdBelow = belowView IsNot Nothing
+        If belowView IsNot Nothing Then
+            Dim belowBox As ViewRangeInfo = Nothing
+            If TryGetViewRange(belowView, belowBox, result, "[VIEW][FOLD][BELOW][RANGE]") Then
+                AddMessage(result, "[VIEW][FOLD][BELOW][RANGE][OK] " & belowBox.ToLogString())
+            Else
+                belowBox = New ViewRangeInfo()
+                AddWarning(result, "[VIEW][FOLD][BELOW][RANGE][WARN] No se pudo leer Range final.")
+            End If
+            Dim belowInfo As PlacedViewInfo = BuildPlacedViewInfoFromBox(belowView, belowBox, "Below", "Below", belowTargetLeft, belowTargetTop, BaseScale, result)
+            result.PlacedViews.Add(belowInfo)
+        End If
+
+        If Not createdRight AndAlso Not createdBelow Then
+            AddWarning(result, "[VIEW][FOLD][SUMMARY] Ninguna vista proyectada pudo crearse.")
+        End If
+        AddMessage(result, "[VIEW][FOLD][SUMMARY] createdRight=" & createdRight.ToString() & " createdBelow=" & createdBelow.ToString())
+    End Sub
+
+    Private Function InsertFoldedProjectedView(app As Object, drawingViews As Object, baseView As Object, foldDirection As Integer, roleName As String, targetLeft As Double, targetTop As Double, result As ViewPlacementResult) As Object
+        Dim prefix As String = "[VIEW][FOLD][" & roleName.ToUpperInvariant() & "]"
+        AddMessage(result, prefix & "[TRY]")
+        AddMessage(result, prefix & "[POINT] x=" & FormatNumberInvariant(targetLeft) & " y=" & FormatNumberInvariant(targetTop))
+
+        Try
+            Dim foldView As Object = CallByName(drawingViews, "AddByFold", CallType.Method, baseView, foldDirection, targetLeft + 0.01, targetTop - 0.01)
+            AddMessage(result, prefix & "[OK]")
+
+            ForceUpdateView(foldView, prefix & "[FORCE_UPDATE]", result)
+
+            If Not MoveViewTopLeft(app, foldView, targetLeft, targetTop, result, prefix) Then
+                AddWarning(result, prefix & "[WARN] no_se_pudo_ajustar_posicion_final")
+            End If
+
+            ForceUpdateView(foldView, prefix & "[FORCE_UPDATE]", result)
+
+            Dim box As ViewRangeInfo = Nothing
+            If TryGetViewRange(foldView, box, result, prefix & "[RANGE]") Then
+                AddMessage(result, prefix & "[RANGE][OK] " & box.ToLogString())
+            Else
+                AddWarning(result, prefix & "[RANGE][WARN] No se pudo leer Range final.")
+            End If
+
+            Return foldView
+        Catch ex As Exception
+            AddWarning(result, prefix & "[FAIL] " & ex.Message)
+            Return Nothing
+        End Try
+    End Function
+
+    Private Function MoveViewTopLeft(app As Object, dv As Object, targetLeft As Double, targetTop As Double, result As ViewPlacementResult, Optional logPrefix As String = "[VIEW][MOVE]") As Boolean
+        If dv Is Nothing Then Return False
+
+        Try
+            Dim box As New ViewRangeInfo()
+            If Not TryGetViewRange(dv, box, result, logPrefix & "[RANGE]") Then
+                Return False
+            End If
+
+            Dim left As Double = Math.Min(box.MinX, box.MaxX)
+            Dim top As Double = Math.Max(box.MinY, box.MaxY)
+            Dim ox As Double = 0
+            Dim oy As Double = 0
+            CallByName(dv, "GetOrigin", CallType.Method, ox, oy)
+            CallByName(dv, "SetOrigin", CallType.Method, ox + (targetLeft - left), oy + (targetTop - top))
+            TryDoIdle(app)
+            Return True
+        Catch ex As Exception
+            AddWarning(result, logPrefix & "[WARN] " & ex.Message)
+            Return False
+        End Try
+    End Function
+
+    Private Function TryDoIdle(app As Object) As Boolean
+        Try
+            CallByName(app, "DoIdle", CallType.Method)
+            Return True
+        Catch
+            Return False
+        End Try
+    End Function
+
+    Private Function BuildPlacedViewInfoFromRange(view As Object, viewRole As String, orientationName As String, x As Double, y As Double, scale As Double, logPrefix As String, result As ViewPlacementResult) As PlacedViewInfo
+        Dim box As ViewRangeInfo = Nothing
+
+        If TryGetViewRange(view, box, result, logPrefix & "[RANGE]") Then
+            AddMessage(result, logPrefix & "[RANGE][OK] " & box.ToLogString())
+        Else
+            box = New ViewRangeInfo()
+            AddWarning(result, logPrefix & "[RANGE][WARN] No se pudo leer Range final.")
+        End If
+
+        Return BuildPlacedViewInfoFromBox(view, box, viewRole, orientationName, x, y, scale, result)
+    End Function
+
+    Private Function BuildPlacedViewInfoFromBox(view As Object, box As ViewRangeInfo, viewRole As String, orientationName As String, x As Double, y As Double, scale As Double, result As ViewPlacementResult) As PlacedViewInfo
+        Dim viewName As String = SafeGetString(view, "Name")
+
+        Return New PlacedViewInfo() With {
+            .ViewName = If(String.IsNullOrWhiteSpace(viewName), viewRole, viewName),
+            .ViewRole = viewRole,
+            .OrientationName = orientationName,
+            .X = x,
+            .Y = y,
+            .Scale = scale,
+            .RangeMinX = box.MinX,
+            .RangeMinY = box.MinY,
+            .RangeMaxX = box.MaxX,
+            .RangeMaxY = box.MaxY,
+            .Width = box.Width,
+            .Height = box.Height,
+            .IsIsometric = False,
+            .IsFlatPattern = False
+        }
     End Function
 
     Private Function SafeGetString(target As Object, propertyName As String) As String

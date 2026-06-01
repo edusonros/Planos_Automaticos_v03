@@ -1,4 +1,5 @@
 Imports System.IO
+Imports System.Globalization
 
 Public Class Form1
     Private _outputFolderSelectedManually As Boolean
@@ -119,6 +120,7 @@ Public Class Form1
         RecalculateDraftPreview()
 
         Dim logger As New AppLogger()
+        AddHandler logger.MessageLogged, AddressOf HandleViewCreationLogProgress
         Dim engine As New ViewPlacementEngine(logger)
         Dim options As New ViewPlacementOptions() With {
             .ModelPath = txtModelPath.Text.Trim(),
@@ -132,7 +134,7 @@ Public Class Form1
             .OpenSolidEdgeVisible = True
         }
 
-        AppendLog("Creando DFT con vista base...")
+        AppendLog("Creando DFT con vistas y Part List...")
         AppendLog("Modelo=" & options.ModelPath)
         AppendLog("Plantilla DFT=" & options.MainTemplateDftPath)
         AppendLog("Plantilla limpia=" & options.CleanTemplateDftPath)
@@ -144,11 +146,8 @@ Public Class Form1
 
         SetProgress(40, "Conectando con Solid Edge")
         SetProgress(50, "Creando DFT desde plantilla")
-        SetProgress(60, "Midiendo candidatas de vista base")
         Dim result As ViewPlacementResult = engine.GenerateDraftViewsOnly(options)
-        SetProgress(75, "Eligiendo vista principal")
-        SetProgress(85, "Insertando vista base definitiva")
-        SetProgress(95, "Guardando DFT")
+        RemoveHandler logger.MessageLogged, AddressOf HandleViewCreationLogProgress
 
         If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
             txtDraftOutputPreview.Text = result.OutputDftPath
@@ -157,12 +156,19 @@ Public Class Form1
         AppendLog("Success=" & result.Success.ToString())
         AppendLog("OutputDftPath=" & If(String.IsNullOrWhiteSpace(result.OutputDftPath), "(sin ruta)", result.OutputDftPath))
         AppendLog("SelectedBaseOrientation=" & If(String.IsNullOrWhiteSpace(result.SelectedBaseOrientation), "(sin orientacion)", result.SelectedBaseOrientation))
-        AppendLog("SelectedScale=" & result.SelectedScale.ToString(Globalization.CultureInfo.InvariantCulture))
+        AppendLog("SelectedScale=" & result.SelectedScale.ToString(CultureInfo.InvariantCulture))
+        AppendLog("PartsListCreated=" & result.PartsListCreated.ToString())
+        AppendLog("PartsListUpdated=" & result.PartsListUpdated.ToString())
+        AppendLog("PartsListMethodUsed=" & If(String.IsNullOrWhiteSpace(result.PartsListMethodUsed), "(sin metodo)", result.PartsListMethodUsed))
+        AppendLog("PartsListTableStyle=" & If(String.IsNullOrWhiteSpace(result.PartsListTableStyle), "(sin estilo)", result.PartsListTableStyle))
+        AppendLog("PartsListSavedSettings=" & If(String.IsNullOrWhiteSpace(result.PartsListSavedSettings), "(sin settings)", result.PartsListSavedSettings))
+        AppendLog("PartsListRows=" & result.PartsListRows.ToString(CultureInfo.InvariantCulture))
+        AppendLog("PartsListColumns=" & result.PartsListColumns.ToString(CultureInfo.InvariantCulture))
 
         AppendLog("")
         AppendLog("PlacedViews:")
         For Each placedView In result.PlacedViews
-            AppendLog(String.Format(Globalization.CultureInfo.InvariantCulture,
+            AppendLog(String.Format(CultureInfo.InvariantCulture,
                                     "{0} {1} Scale={2:0.######} X={3:0.######} Y={4:0.######} Range=({5:0.######},{6:0.######})-({7:0.######},{8:0.######}) W={9:0.######} H={10:0.######}",
                                     placedView.ViewRole,
                                     placedView.OrientationName,
@@ -175,6 +181,12 @@ Public Class Form1
                                     placedView.RangeMaxY,
                                     placedView.Width,
                                     placedView.Height))
+        Next
+
+        AppendLog("")
+        AppendLog("ReservedZones:")
+        For Each zone In result.ReservedZones
+            AppendLog(zone.ZoneName & " " & zone.ToLogString() & If(String.IsNullOrWhiteSpace(zone.Notes), "", " notes=" & zone.Notes))
         Next
 
         AppendLog("")
@@ -193,6 +205,23 @@ Public Class Form1
             SetProgress(100, "Proceso terminado")
         Else
             SetProgress(100, "Proceso terminado con errores")
+        End If
+    End Sub
+
+    Private Sub HandleViewCreationLogProgress(message As String)
+        If String.IsNullOrWhiteSpace(message) Then Return
+
+        If message.StartsWith("[SE][CONNECT][TRY]", StringComparison.OrdinalIgnoreCase) Then
+            SetProgress(40, "Conectando Solid Edge")
+        ElseIf message.StartsWith("[DFT][CREATE_FROM_TEMPLATE][TRY]", StringComparison.OrdinalIgnoreCase) Then
+            SetProgress(50, "Creando DFT")
+        ElseIf message.StartsWith("[VIEW][BASE][TRY]", StringComparison.OrdinalIgnoreCase) OrElse
+               message.StartsWith("[VIEW][FOLD][ENTER]", StringComparison.OrdinalIgnoreCase) Then
+            SetProgress(60, "Insertando vistas")
+        ElseIf message.StartsWith("[PARTSLIST][ENTER]", StringComparison.OrdinalIgnoreCase) Then
+            SetProgress(75, "Insertando/actualizando Part List")
+        ElseIf message.StartsWith("[DFT][SAVE][TRY]", StringComparison.OrdinalIgnoreCase) Then
+            SetProgress(90, "Guardando DFT")
         End If
     End Sub
 
