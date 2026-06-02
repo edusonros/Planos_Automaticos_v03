@@ -8,6 +8,8 @@ Public Class ViewPlacementOptions
     Public Property OpenSolidEdgeVisible As Boolean
     Public Property CreateIsometricView As Boolean
     Public Property CreateFlatPatternView As Boolean
+    Public Property ContinueWithoutFlatPattern As Boolean = True
+    Public Property CreateMissingFlatPattern As Boolean = False
     Public Property SaveDraft As Boolean
     Public Property KeepDraftOpen As Boolean
     Public Property UseStandardScales As Boolean

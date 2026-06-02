@@ -97,6 +97,7 @@
     <Compile Include="Engines\Layout\LayoutEngine.vb" />
     <Compile Include="Engines\Layout\ReservedZone.vb" />
     <Compile Include="Engines\PartsList\PartsListEngine.vb" />
+    <Compile Include="Engines\ViewPlacement\FlatPatternViewService.vb" />
     <Compile Include="Engines\ViewPlacement\PlacedViewInfo.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementEngine.vb" />
     <Compile Include="Engines\ViewPlacement\ViewPlacementOptions.vb" />

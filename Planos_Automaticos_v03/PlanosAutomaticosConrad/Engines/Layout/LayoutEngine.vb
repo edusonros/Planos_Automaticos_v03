@@ -31,7 +31,7 @@ Public Class LayoutEngine
                 Log("[TEMPLATE][EXISTS] format=" & profile.FormatName)
                 availableProfiles.Add(profile)
             Else
-                Warn("[TEMPLATE][MISSING] format=" & profile.FormatName & " path=" & profile.TemplatePath)
+                Log("[TEMPLATE][MISSING] format=" & profile.FormatName & " path=" & profile.TemplatePath)
             End If
         Next
 
@@ -97,7 +97,7 @@ Public Class LayoutEngine
                 " scale=" & FormatInvariant(selected.StandardScale) &
                 " reason=" & selected.SelectionReason)
         Else
-            Warn("[TEMPLATE][SELECTED] format=? reason=no_valid_template_layout")
+            Log("[TEMPLATE][SELECTED] format=? reason=no_valid_template_layout")
         End If
 
         Return evaluations.
@@ -128,6 +128,10 @@ Public Class LayoutEngine
             Log("[VIEWLAYOUT][RESERVED_ZONE] name=" & zone.ZoneName & " " & zone.ToLogString())
         Next
 
+        result.PromotionRejected = False
+        result.FallbackLayoutUsed = False
+        result.FallbackLayoutReason = String.Empty
+
         Dim measuredViews As List(Of LayoutViewInfo) = MeasureViews(viewsByRole)
         If measuredViews.Count < 3 Then
             Warn("[VIEWLAYOUT][SUMMARY] No hay suficientes vistas Base/Right/Below para optimizar.")
@@ -142,8 +146,94 @@ Public Class LayoutEngine
         Next
 
         Dim evaluation As TemplateLayoutEvaluation = EvaluateProfile(effectiveProfile, measuredViews, result.ReservedZones, result)
-        If evaluation.BestCandidate Is Nothing OrElse Not evaluation.IsValid Then
-            Warn("[VIEWLAYOUT][SUMMARY] No existe layout valido para el formato " & effectiveProfile.FormatName)
+        Dim winner As LayoutCandidate = TryCast(evaluation.BestCandidate, LayoutCandidate)
+        Dim finalViews As List(Of LayoutViewInfo) = Nothing
+        Dim finalValidation As ValidationSummary = Nothing
+        Dim lastGood As LayoutSnapshot = Nothing
+        Dim layoutApplied As Boolean = False
+
+        result.LayoutWinnerName = If(winner Is Nothing, String.Empty, winner.Name)
+        result.SelectedScaleRaw = evaluation.RawScale
+        result.BaseCandidateScale = evaluation.BaseStandardScale
+        result.SelectedScale = evaluation.StandardScale
+        result.PromotionApplied = evaluation.PromotionApplied
+        result.PromotionFromScale = If(evaluation.PromotionApplied, evaluation.BaseStandardScale, 0.0)
+        result.LayoutVisibleArea = evaluation.VisibleArea
+
+        If winner IsNot Nothing AndAlso evaluation.IsValid Then
+            result.LayoutWinnerName = winner.Name
+            result.SelectedScaleRaw = winner.RawScale
+            result.BaseCandidateScale = winner.BaseStandardScale
+            result.SelectedScale = winner.StandardScale
+            result.PromotionApplied = winner.PromotionApplied
+            result.PromotionFromScale = If(winner.PromotionApplied, winner.BaseStandardScale, 0.0)
+            result.LayoutVisibleArea = winner.VisibleArea
+
+            Log("[VIEWLAYOUT][WINNER] name=" & winner.Name &
+                " scale=" & FormatInvariant(winner.StandardScale) &
+                " score=" & FormatInvariant(winner.Score) &
+                " reason=" & winner.Reason)
+            Log("[VIEWLAYOUT][SCALE][GROUP] scale=" & FormatInvariant(winner.StandardScale))
+
+            If ApplyLayout(app, measuredViews, winner) Then
+                finalViews = MeasureViews(viewsByRole)
+                finalValidation = ValidateLayout(finalViews, effectiveProfile, result.ReservedZones, emitWarnings:=False)
+
+                If finalValidation.IsValid Then
+                    lastGood = StoreLastKnownGood(winner.Name, winner.StandardScale, finalViews)
+                    layoutApplied = True
+                Else
+                    If winner.PromotionApplied Then
+                        Log("[VIEWLAYOUT][PROMOTION][REAL_VALIDATE][FAIL]")
+                        If TryRevertPromotionToBase(app, viewsByRole, measuredViews, winner, effectiveProfile, result.ReservedZones, finalViews, finalValidation) Then
+                            result.PromotionRejected = True
+                            result.PromotionApplied = False
+                            result.SelectedScale = winner.StandardScale
+                            result.PromotionFromScale = 0.0
+                            lastGood = StoreLastKnownGood(winner.Name, winner.StandardScale, finalViews)
+                            layoutApplied = True
+                        End If
+                    End If
+
+                    If Not layoutApplied Then
+                        Dim recovered As Boolean = AttemptPostApplyRecovery(app, finalViews, winner, effectiveProfile, result.ReservedZones)
+                        If recovered Then
+                            finalViews = MeasureViews(viewsByRole)
+                            finalValidation = ValidateLayout(finalViews, effectiveProfile, result.ReservedZones, emitWarnings:=False)
+                            If finalValidation.IsValid Then
+                                lastGood = StoreLastKnownGood(winner.Name, winner.StandardScale, finalViews)
+                                layoutApplied = True
+                            End If
+                        End If
+                    End If
+                End If
+            Else
+                Log("[VIEWLAYOUT][SUMMARY] No se pudo aplicar completamente el layout ganador.")
+            End If
+        Else
+            Log("[VIEWLAYOUT][SUMMARY] No existe layout optimizado valido para el formato " & effectiveProfile.FormatName)
+        End If
+
+        If Not layoutApplied AndAlso lastGood IsNot Nothing Then
+            If TryApplyLayoutSnapshot(app, viewsByRole, lastGood, effectiveProfile, result.ReservedZones, finalViews, finalValidation) Then
+                result.LayoutWinnerName = lastGood.LayoutName
+                result.SelectedScale = lastGood.Scale
+                result.PromotionApplied = False
+                layoutApplied = True
+            End If
+        End If
+
+        If Not layoutApplied Then
+                    If TryApplyFallbackSimple(app, viewsByRole, measuredViews, effectiveProfile, result.ReservedZones, evaluation, finalViews, finalValidation) Then
+                        result.FallbackLayoutUsed = True
+                        result.FallbackLayoutReason = If(finalValidation Is Nothing, "fallback_simple", finalValidation.FailureReason)
+                        result.LayoutWinnerName = "FALLBACK_SIMPLE"
+                        result.PromotionApplied = False
+                        layoutApplied = True
+                    End If
+        End If
+
+        If Not layoutApplied OrElse finalViews Is Nothing OrElse finalViews.Count < 3 Then
             result.LayoutWinnerName = String.Empty
             result.LayoutBorderClear = False
             result.LayoutInsideFreeAreaMain = False
@@ -151,54 +241,12 @@ Public Class LayoutEngine
             result.LayoutInsideFreeAreaBelow = False
             result.LayoutReservedZonesClear = False
             result.LayoutOverlapClear = False
-            result.BaseCandidateScale = evaluation.BaseStandardScale
-            result.SelectedScaleRaw = evaluation.RawScale
-            result.SelectedScale = evaluation.StandardScale
-            result.PromotionApplied = evaluation.PromotionApplied
-            result.PromotionFromScale = If(evaluation.PromotionApplied, evaluation.BaseStandardScale, 0.0)
+            Warn("[VIEWLAYOUT][SUMMARY] No existe ningun fallback posible.")
             Return False
         End If
 
-        Dim winner As LayoutCandidate = evaluation.BestCandidate
-        result.LayoutWinnerName = winner.Name
-        result.SelectedScaleRaw = winner.RawScale
-        result.BaseCandidateScale = winner.BaseStandardScale
-        result.SelectedScale = winner.StandardScale
-        result.PromotionApplied = winner.PromotionApplied
-        result.PromotionFromScale = If(winner.PromotionApplied, winner.BaseStandardScale, 0.0)
-        result.LayoutVisibleArea = winner.VisibleArea
-
-        Log("[VIEWLAYOUT][WINNER] name=" & winner.Name &
-            " scale=" & FormatInvariant(winner.StandardScale) &
-            " score=" & FormatInvariant(winner.Score) &
-            " reason=" & winner.Reason)
-
-        Log("[VIEWLAYOUT][SCALE][GROUP] scale=" & FormatInvariant(winner.StandardScale))
-
-        If Not ApplyLayout(app, measuredViews, winner) Then
-            Warn("[VIEWLAYOUT][SUMMARY] No se pudo aplicar completamente el layout ganador.")
-            Return False
-        End If
-
-        Dim finalViews As List(Of LayoutViewInfo) = MeasureViews(viewsByRole)
-        Dim finalValidation As ValidationSummary = ValidateLayout(finalViews, effectiveProfile, result.ReservedZones)
-
-        If Not finalValidation.IsValid Then
-            Dim recovered As Boolean = AttemptPostApplyRecovery(app, finalViews, winner, effectiveProfile, result.ReservedZones)
-            If recovered Then
-                finalViews = MeasureViews(viewsByRole)
-                finalValidation = ValidateLayout(finalViews, effectiveProfile, result.ReservedZones)
-            End If
-        End If
-
-        result.LayoutInsideFreeAreaMain = finalValidation.InsideFreeAreaByRole.ContainsKey("Base") AndAlso finalValidation.InsideFreeAreaByRole("Base")
-        result.LayoutInsideFreeAreaRight = finalValidation.InsideFreeAreaByRole.ContainsKey("Right") AndAlso finalValidation.InsideFreeAreaByRole("Right")
-        result.LayoutInsideFreeAreaBelow = finalValidation.InsideFreeAreaByRole.ContainsKey("Below") AndAlso finalValidation.InsideFreeAreaByRole("Below")
-        result.LayoutBorderClear = finalValidation.BorderClear
-        result.LayoutReservedZonesClear = finalValidation.ReservedZonesClear
-        result.LayoutOverlapClear = finalValidation.OverlapClear
-        result.LayoutVisibleArea = finalValidation.VisibleArea
-
+        finalValidation = ValidateLayout(finalViews, effectiveProfile, result.ReservedZones)
+        ApplyValidationToResult(result, finalValidation)
         UpdatePlacedViews(result, finalViews)
 
         If finalValidation.IsValid Then
@@ -208,9 +256,9 @@ Public Class LayoutEngine
         End If
 
         Log("[VIEWLAYOUT][SUMMARY] modelType=" & GetModelType(modelPath))
-        Log("[VIEWLAYOUT][SUMMARY] baseCandidateScale=" & FormatInvariant(winner.BaseStandardScale))
-        Log("[VIEWLAYOUT][SUMMARY] scaleMainGroup=" & FormatInvariant(winner.StandardScale))
-        Log("[VIEWLAYOUT][SUMMARY] promotionApplied=" & winner.PromotionApplied.ToString())
+        Log("[VIEWLAYOUT][SUMMARY] baseCandidateScale=" & FormatInvariant(result.BaseCandidateScale))
+        Log("[VIEWLAYOUT][SUMMARY] scaleMainGroup=" & FormatInvariant(result.SelectedScale))
+        Log("[VIEWLAYOUT][SUMMARY] promotionApplied=" & result.PromotionApplied.ToString())
         Log("[VIEWLAYOUT][SUMMARY] visibleArea=" & FormatInvariant(finalValidation.VisibleArea))
         Log("[VIEWLAYOUT][SUMMARY] insideFreeArea Main=" & result.LayoutInsideFreeAreaMain.ToString() &
             " Right=" & result.LayoutInsideFreeAreaRight.ToString() &
@@ -218,7 +266,7 @@ Public Class LayoutEngine
         Log("[VIEWLAYOUT][SUMMARY] borderClear=" & result.LayoutBorderClear.ToString())
         Log("[VIEWLAYOUT][SUMMARY] reservedZonesClear=" & result.LayoutReservedZonesClear.ToString())
         Log("[VIEWLAYOUT][ENTER] DONE")
-        Return finalValidation.IsValid
+        Return finalValidation.IsValid OrElse result.FallbackLayoutUsed
     End Function
 
     Public Function GetNearestStandardScaleBelow(value As Double) As Double
@@ -443,18 +491,18 @@ Public Class LayoutEngine
         Dim baselineRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(candidate, views, candidate.StandardScale)
         candidate.FinalRanges = baselineRanges
 
-        Dim validation As ValidationSummary = ValidateLayout(candidate.FinalRanges, profile, reservedZones)
+        Dim validation As ValidationSummary = ValidateLayout(candidate.FinalRanges, profile, reservedZones, emitWarnings:=False)
         If Not validation.IsValid Then
             Dim compactRanges As Dictionary(Of String, LayoutRect) = TryFindCompactPlacement(candidate, views, profile, reservedZones, candidate.StandardScale)
             If compactRanges IsNot Nothing Then
                 candidate.FinalRanges = compactRanges
-                validation = ValidateLayout(candidate.FinalRanges, profile, reservedZones)
+                validation = ValidateLayout(candidate.FinalRanges, profile, reservedZones, emitWarnings:=False)
             End If
         End If
 
         If validation.IsValid Then
             PromoteCandidate(candidate, views, profile, reservedZones)
-            validation = ValidateLayout(candidate.FinalRanges, profile, reservedZones)
+            validation = ValidateLayout(candidate.FinalRanges, profile, reservedZones, emitWarnings:=False)
         End If
 
         candidate.VisibleArea = candidate.FinalRanges.Values.Sum(Function(r) r.Width * r.Height)
@@ -514,7 +562,7 @@ Public Class LayoutEngine
             If promotedRanges Is Nothing Then
                 Log("[VIEWLAYOUT][PROMOTION][REJECT] reason=no_compact_fit")
             Else
-                Dim validation As ValidationSummary = ValidateLayout(promotedRanges, profile, reservedZones)
+                Dim validation As ValidationSummary = ValidateLayout(promotedRanges, profile, reservedZones, emitWarnings:=False)
                 If Not validation.IsValid Then
                     Log("[VIEWLAYOUT][PROMOTION][REJECT] reason=" & validation.FailureReason)
                 Else
@@ -588,7 +636,7 @@ Public Class LayoutEngine
                                                                   belowWidth,
                                                                   belowHeight)
 
-                Dim validation As ValidationSummary = ValidateLayout(candidateRanges, profile, reservedZones)
+                Dim validation As ValidationSummary = ValidateLayout(candidateRanges, profile, reservedZones, emitWarnings:=False)
                 If Not validation.IsValid Then
                     Continue For
                 End If
@@ -672,11 +720,11 @@ Public Class LayoutEngine
                                               reservedZones As List(Of ReservedZone)) As Boolean
         Log("[VIEWLAYOUT][POSTAPPLY][ENTER]")
 
-        Dim recoveredRanges As Dictionary(Of String, LayoutRect) = TryFindCompactPlacement(winner, actualViews, profile, reservedZones, winner.StandardScale)
+        Dim recoveredRanges As Dictionary(Of String, LayoutRect) = TryFindCompactPlacement(winner, actualViews, profile, reservedZones, 1.0)
         If recoveredRanges IsNot Nothing Then
             Log("[VIEWLAYOUT][POSTAPPLY][TRY] mode=same_scale")
             If ApplyExactRanges(app, actualViews, recoveredRanges) Then
-                Dim validation As ValidationSummary = ValidateLayout(recoveredRanges, profile, reservedZones)
+                Dim validation As ValidationSummary = ValidateLayout(recoveredRanges, profile, reservedZones, emitWarnings:=False)
                 If validation.IsValid Then
                     winner.FinalRanges = recoveredRanges
                     Log("[VIEWLAYOUT][POSTAPPLY][OK] mode=same_scale")
@@ -695,9 +743,9 @@ Public Class LayoutEngine
             Next
 
             Dim downgradedViews As List(Of LayoutViewInfo) = MeasureViews(actualViews.ToDictionary(Function(v) v.Role, Function(v) v.ViewObject, StringComparer.OrdinalIgnoreCase))
-            Dim fallbackRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(winner, downgradedViews, winner.BaseStandardScale)
+            Dim fallbackRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(winner, downgradedViews, 1.0)
             If ApplyExactRanges(app, downgradedViews, fallbackRanges) Then
-                Dim validation As ValidationSummary = ValidateLayout(fallbackRanges, profile, reservedZones)
+                Dim validation As ValidationSummary = ValidateLayout(fallbackRanges, profile, reservedZones, emitWarnings:=False)
                 If validation.IsValid Then
                     winner.StandardScale = winner.BaseStandardScale
                     winner.FinalRanges = fallbackRanges
@@ -707,9 +755,9 @@ Public Class LayoutEngine
                 End If
             End If
 
-            fallbackRanges = TryFindCompactPlacement(winner, downgradedViews, profile, reservedZones, winner.BaseStandardScale)
+            fallbackRanges = TryFindCompactPlacement(winner, downgradedViews, profile, reservedZones, 1.0)
             If fallbackRanges IsNot Nothing AndAlso ApplyExactRanges(app, downgradedViews, fallbackRanges) Then
-                Dim validation As ValidationSummary = ValidateLayout(fallbackRanges, profile, reservedZones)
+                Dim validation As ValidationSummary = ValidateLayout(fallbackRanges, profile, reservedZones, emitWarnings:=False)
                 If validation.IsValid Then
                     winner.StandardScale = winner.BaseStandardScale
                     winner.FinalRanges = fallbackRanges
@@ -790,20 +838,346 @@ Public Class LayoutEngine
         Return True
     End Function
 
+    Private Function TryRevertPromotionToBase(app As Object,
+                                              viewsByRole As IDictionary(Of String, Object),
+                                              measuredViews As List(Of LayoutViewInfo),
+                                              winner As LayoutCandidate,
+                                              profile As SheetLayoutProfile,
+                                              reservedZones As List(Of ReservedZone),
+                                              ByRef finalViews As List(Of LayoutViewInfo),
+                                              ByRef finalValidation As ValidationSummary) As Boolean
+        If winner Is Nothing OrElse winner.BaseStandardScale <= 0 Then
+            Return False
+        End If
+
+        Log("[VIEWLAYOUT][PROMOTION][REVERT_TO_BASE] scale=" & FormatInvariant(winner.BaseStandardScale))
+
+        For Each info In measuredViews
+            If Not ApplyScale(info.ViewObject, info.Role, winner.BaseStandardScale) Then
+                Log("[VIEWLAYOUT][PROMOTION][REVERT_VALIDATE][WARN] apply_scale_failed role=" & info.Role)
+                Return False
+            End If
+            ForceUpdateView(info.ViewObject)
+        Next
+
+        Dim downgradedViews As List(Of LayoutViewInfo) = MeasureViews(viewsByRole)
+        If downgradedViews.Count < 3 Then
+            Log("[VIEWLAYOUT][PROMOTION][REVERT_VALIDATE][WARN] measured_views_missing")
+            Return False
+        End If
+
+        Dim revertRanges As Dictionary(Of String, LayoutRect) = TryFindCompactPlacement(winner, downgradedViews, profile, reservedZones, 1.0)
+        If revertRanges Is Nothing Then
+            revertRanges = BuildSeedRanges(winner, downgradedViews, 1.0)
+        End If
+
+        If Not ApplyExactRanges(app, downgradedViews, revertRanges) Then
+            Log("[VIEWLAYOUT][PROMOTION][REVERT_VALIDATE][WARN] apply_ranges_failed")
+            Return False
+        End If
+
+        finalViews = MeasureViews(viewsByRole)
+        finalValidation = ValidateLayout(finalViews, profile, reservedZones, emitWarnings:=False)
+
+        If finalValidation.IsValid Then
+            winner.StandardScale = winner.BaseStandardScale
+            winner.FinalRanges = revertRanges
+            winner.PromotionApplied = False
+            Log("[VIEWLAYOUT][PROMOTION][REVERT_VALIDATE][OK]")
+            Return True
+        End If
+
+        Log("[VIEWLAYOUT][PROMOTION][REVERT_VALIDATE][WARN]")
+        Return False
+    End Function
+
+    Private Function StoreLastKnownGood(layoutName As String,
+                                        scale As Double,
+                                        finalViews As List(Of LayoutViewInfo)) As LayoutSnapshot
+        Dim snapshot As New LayoutSnapshot() With {
+            .LayoutName = layoutName,
+            .Scale = scale,
+            .Ranges = finalViews.ToDictionary(Function(v) v.Role,
+                                              Function(v) New LayoutRect(v.Range.MinX, v.Range.MinY, v.Range.MaxX, v.Range.MaxY),
+                                              StringComparer.OrdinalIgnoreCase)
+        }
+        Log("[VIEWLAYOUT][LAST_GOOD][STORE] scale=" & FormatInvariant(scale) & " layout=" & layoutName)
+        Return snapshot
+    End Function
+
+    Private Function TryApplyLayoutSnapshot(app As Object,
+                                            viewsByRole As IDictionary(Of String, Object),
+                                            snapshot As LayoutSnapshot,
+                                            profile As SheetLayoutProfile,
+                                            reservedZones As List(Of ReservedZone),
+                                            ByRef finalViews As List(Of LayoutViewInfo),
+                                            ByRef finalValidation As ValidationSummary) As Boolean
+        If snapshot Is Nothing OrElse snapshot.Ranges Is Nothing OrElse snapshot.Ranges.Count = 0 Then
+            Return False
+        End If
+
+        Log("[VIEWLAYOUT][LAST_GOOD][APPLY][TRY]")
+        Dim measuredViews As List(Of LayoutViewInfo) = MeasureViews(viewsByRole)
+        For Each info In measuredViews
+            If Not ApplyScale(info.ViewObject, info.Role, snapshot.Scale) Then
+                Return False
+            End If
+            ForceUpdateView(info.ViewObject)
+        Next
+
+        measuredViews = MeasureViews(viewsByRole)
+        If Not ApplyExactRanges(app, measuredViews, snapshot.Ranges) Then
+            Return False
+        End If
+
+        finalViews = MeasureViews(viewsByRole)
+        finalValidation = ValidateLayout(finalViews, profile, reservedZones, emitWarnings:=False)
+        If finalValidation.IsValid Then
+            Log("[VIEWLAYOUT][LAST_GOOD][APPLY][OK]")
+            Return True
+        End If
+
+        Log("[VIEWLAYOUT][LAST_GOOD][APPLY][WARN]")
+        Return False
+    End Function
+
+    Private Function TryApplyFallbackSimple(app As Object,
+                                            viewsByRole As IDictionary(Of String, Object),
+                                            measuredViews As List(Of LayoutViewInfo),
+                                            profile As SheetLayoutProfile,
+                                            reservedZones As List(Of ReservedZone),
+                                            evaluation As TemplateLayoutEvaluation,
+                                            ByRef finalViews As List(Of LayoutViewInfo),
+                                            ByRef finalValidation As ValidationSummary) As Boolean
+        Log("[VIEWLAYOUT][FALLBACK_SIMPLE][ENTER]")
+
+        Dim startScale As Double = If(evaluation IsNot Nothing AndAlso evaluation.BaseStandardScale > 0,
+                                      evaluation.BaseStandardScale,
+                                      If(evaluation IsNot Nothing AndAlso evaluation.StandardScale > 0, evaluation.StandardScale, 0.1))
+
+        For Each scaleValue In GetScalesAtOrBelow(startScale)
+            Log("[VIEWLAYOUT][FALLBACK_SIMPLE][SCALE] scale=" & FormatInvariant(scaleValue))
+
+            Dim scaleApplied As Boolean = True
+            For Each info In measuredViews
+                If Not ApplyScale(info.ViewObject, info.Role, scaleValue) Then
+                    scaleApplied = False
+                    Exit For
+                End If
+                ForceUpdateView(info.ViewObject)
+            Next
+
+            If Not scaleApplied Then
+                Continue For
+            End If
+
+            Dim scaledViews As List(Of LayoutViewInfo) = MeasureViews(viewsByRole)
+            Dim fallbackRanges As Dictionary(Of String, LayoutRect) = FindFallbackSimpleRanges(scaledViews, profile, reservedZones, 1.0)
+            If fallbackRanges Is Nothing Then
+                Continue For
+            End If
+
+            If scaledViews.Count < 3 OrElse Not ApplyExactRanges(app, scaledViews, fallbackRanges) Then
+                Continue For
+            End If
+
+            finalViews = MeasureViews(viewsByRole)
+            finalValidation = ValidateLayout(finalViews, profile, reservedZones, emitWarnings:=False)
+
+            If IsFallbackAcceptable(finalValidation) Then
+                Log("[VIEWLAYOUT][FALLBACK_SIMPLE][PLACE] role=Base range=" & fallbackRanges("Base").ToLogString())
+                Log("[VIEWLAYOUT][FALLBACK_SIMPLE][PLACE] role=Right range=" & fallbackRanges("Right").ToLogString())
+                Log("[VIEWLAYOUT][FALLBACK_SIMPLE][PLACE] role=Below range=" & fallbackRanges("Below").ToLogString())
+                Log("[VIEWLAYOUT][FALLBACK_SIMPLE][VALIDATE][" & If(finalValidation.IsValid, "OK", "WARN") & "]")
+                Log("[VIEWLAYOUT][FALLBACK_SIMPLE][USED]")
+                Return True
+            End If
+        Next
+
+        Return False
+    End Function
+
+    Private Function FindFallbackSimpleRanges(views As List(Of LayoutViewInfo),
+                                              profile As SheetLayoutProfile,
+                                              reservedZones As List(Of ReservedZone),
+                                              scale As Double) As Dictionary(Of String, LayoutRect)
+        Dim baseView As LayoutViewInfo = views.FirstOrDefault(Function(v) String.Equals(v.Role, "Base", StringComparison.OrdinalIgnoreCase))
+        Dim rightView As LayoutViewInfo = views.FirstOrDefault(Function(v) String.Equals(v.Role, "Right", StringComparison.OrdinalIgnoreCase))
+        Dim belowView As LayoutViewInfo = views.FirstOrDefault(Function(v) String.Equals(v.Role, "Below", StringComparison.OrdinalIgnoreCase))
+
+        If baseView Is Nothing OrElse rightView Is Nothing OrElse belowView Is Nothing Then
+            Return Nothing
+        End If
+
+        Dim baseWidth As Double = baseView.Range.Width * scale
+        Dim baseHeight As Double = baseView.Range.Height * scale
+        Dim rightWidth As Double = rightView.Range.Width * scale
+        Dim rightHeight As Double = rightView.Range.Height * scale
+        Dim belowWidth As Double = belowView.Range.Width * scale
+        Dim belowHeight As Double = belowView.Range.Height * scale
+        Dim gapX As Double = CompactGap
+        Dim gapY As Double = CompactGap
+
+        Dim minBaseCenterX As Double = profile.SafeMinX + SearchPadding + Math.Max(baseWidth, belowWidth) / 2.0
+        Dim maxBaseCenterX As Double = Math.Min(0.19, profile.SafeMaxX - SearchPadding - baseWidth / 2.0)
+        Dim minBaseCenterY As Double = profile.SafeMinY + SearchPadding + belowHeight + gapY + baseHeight / 2.0
+        Dim maxBaseCenterY As Double = profile.SafeMaxY - SearchPadding - baseHeight / 2.0
+
+        If minBaseCenterX > maxBaseCenterX OrElse minBaseCenterY > maxBaseCenterY Then
+            Return Nothing
+        End If
+
+        Dim preferredX As Double = Math.Min(maxBaseCenterX, Math.Max(minBaseCenterX, 0.11))
+        Dim preferredY As Double = Math.Min(maxBaseCenterY, Math.Max(minBaseCenterY, 0.19))
+        Dim xPositions As List(Of Double) = BuildSearchAxis(preferredX, minBaseCenterX, maxBaseCenterX, 10)
+        Dim yPositions As List(Of Double) = BuildSearchAxis(preferredY, minBaseCenterY, maxBaseCenterY, 10)
+        Dim bestRanges As Dictionary(Of String, LayoutRect) = Nothing
+        Dim bestScore As Double = Double.MinValue
+
+        For Each mode As Integer In {0, 1, 2}
+            For Each baseCenterY In yPositions
+                For Each baseCenterX In xPositions
+                    Dim candidateRanges As Dictionary(Of String, LayoutRect) = BuildFallbackSimpleCandidateRanges(profile,
+                                                                                                                   mode,
+                                                                                                                   baseCenterX,
+                                                                                                                   baseCenterY,
+                                                                                                                   baseWidth,
+                                                                                                                   baseHeight,
+                                                                                                                   rightWidth,
+                                                                                                                   rightHeight,
+                                                                                                                   belowWidth,
+                                                                                                                   belowHeight,
+                                                                                                                   gapX,
+                                                                                                                   gapY)
+                    Dim validation As ValidationSummary = ValidateLayout(candidateRanges, profile, reservedZones, emitWarnings:=False)
+                    If Not IsFallbackAcceptable(validation) Then
+                        Continue For
+                    End If
+
+                    Dim insideCount As Integer = validation.InsideFreeAreaByRole.Values.Where(Function(v) v).Count()
+                    Dim groupMinX As Double = candidateRanges.Values.Min(Function(r) r.MinX)
+                    Dim groupMaxY As Double = candidateRanges.Values.Max(Function(r) r.MaxY)
+                    Dim score As Double = (insideCount * 1000000.0) + (validation.VisibleArea * 10000.0) + groupMaxY - groupMinX
+                    If score > bestScore Then
+                        bestScore = score
+                        bestRanges = candidateRanges
+                    End If
+                Next
+            Next
+        Next
+
+        Return bestRanges
+    End Function
+
+    Private Function BuildFallbackSimpleCandidateRanges(profile As SheetLayoutProfile,
+                                                        mode As Integer,
+                                                        baseCenterX As Double,
+                                                        baseCenterY As Double,
+                                                        baseWidth As Double,
+                                                        baseHeight As Double,
+                                                        rightWidth As Double,
+                                                        rightHeight As Double,
+                                                        belowWidth As Double,
+                                                        belowHeight As Double,
+                                                        gapX As Double,
+                                                        gapY As Double) As Dictionary(Of String, LayoutRect)
+        Dim result As New Dictionary(Of String, LayoutRect)(StringComparer.OrdinalIgnoreCase)
+        result("Base") = LayoutRect.FromCenter(baseCenterX, baseCenterY, baseWidth, baseHeight)
+
+        Select Case mode
+            Case 0
+                result("Right") = LayoutRect.FromCenter(baseCenterX + (baseWidth / 2.0) + gapX + (rightWidth / 2.0),
+                                                        baseCenterY,
+                                                        rightWidth,
+                                                        rightHeight)
+                result("Below") = LayoutRect.FromCenter(baseCenterX,
+                                                        baseCenterY - (baseHeight / 2.0) - gapY - (belowHeight / 2.0),
+                                                        belowWidth,
+                                                        belowHeight)
+            Case 1
+                result("Right") = LayoutRect.FromCenter(baseCenterX,
+                                                        baseCenterY - (baseHeight / 2.0) - gapY - (rightHeight / 2.0),
+                                                        rightWidth,
+                                                        rightHeight)
+                result("Below") = LayoutRect.FromCenter(baseCenterX,
+                                                        result("Right").MinY - gapY - (belowHeight / 2.0),
+                                                        belowWidth,
+                                                        belowHeight)
+            Case Else
+                result("Right") = LayoutRect.FromCenter(baseCenterX + (baseWidth / 2.0) + gapX + (rightWidth / 2.0),
+                                                        baseCenterY,
+                                                        rightWidth,
+                                                        rightHeight)
+                result("Below") = LayoutRect.FromCenter(result("Right").CenterX,
+                                                        result("Right").CenterY - (rightHeight / 2.0) - gapY - (belowHeight / 2.0),
+                                                        belowWidth,
+                                                        belowHeight)
+        End Select
+
+        result("Right") = ClampRectToSafeArea(result("Right"), profile)
+        result("Below") = ClampRectToSafeArea(result("Below"), profile)
+        result("Base") = ClampRectToSafeArea(result("Base"), profile)
+
+        Return result
+    End Function
+
+    Private Function ClampRectToSafeArea(rect As LayoutRect, profile As SheetLayoutProfile) As LayoutRect
+        Dim width As Double = rect.Width
+        Dim height As Double = rect.Height
+        Dim centerX As Double = Clamp(rect.CenterX,
+                                      profile.SafeMinX + width / 2.0,
+                                      profile.SafeMaxX - width / 2.0)
+        Dim centerY As Double = Clamp(rect.CenterY,
+                                      profile.SafeMinY + height / 2.0,
+                                      profile.SafeMaxY - height / 2.0)
+        Return LayoutRect.FromCenter(centerX, centerY, width, height)
+    End Function
+
+    Private Function Clamp(value As Double, minValue As Double, maxValue As Double) As Double
+        Return Math.Max(minValue, Math.Min(maxValue, value))
+    End Function
+
+    Private Function GetScalesAtOrBelow(startScale As Double) As IEnumerable(Of Double)
+        Return GetStandardScales().
+            Where(Function(scaleValue) scaleValue <= startScale + 0.0000001).
+            Distinct().
+            ToArray()
+    End Function
+
+    Private Function IsFallbackAcceptable(validation As ValidationSummary) As Boolean
+        If validation Is Nothing Then
+            Return False
+        End If
+
+        Return validation.BorderClear AndAlso validation.ReservedZonesClear AndAlso validation.OverlapClear
+    End Function
+
     Private Function ValidateLayout(finalViews As List(Of LayoutViewInfo),
                                     profile As SheetLayoutProfile,
-                                    reservedZones As List(Of ReservedZone)) As ValidationSummary
+                                    reservedZones As List(Of ReservedZone),
+                                    Optional emitWarnings As Boolean = True) As ValidationSummary
         Dim finalRanges As New Dictionary(Of String, LayoutRect)(StringComparer.OrdinalIgnoreCase)
         For Each info In finalViews
             finalRanges(info.Role) = info.Range
         Next
 
-        Return ValidateLayout(finalRanges, profile, reservedZones)
+        Return ValidateLayout(finalRanges, profile, reservedZones, emitWarnings:=emitWarnings)
     End Function
+
+    Private Sub ApplyValidationToResult(result As ViewPlacementResult, validation As ValidationSummary)
+        result.LayoutInsideFreeAreaMain = validation.InsideFreeAreaByRole.ContainsKey("Base") AndAlso validation.InsideFreeAreaByRole("Base")
+        result.LayoutInsideFreeAreaRight = validation.InsideFreeAreaByRole.ContainsKey("Right") AndAlso validation.InsideFreeAreaByRole("Right")
+        result.LayoutInsideFreeAreaBelow = validation.InsideFreeAreaByRole.ContainsKey("Below") AndAlso validation.InsideFreeAreaByRole("Below")
+        result.LayoutBorderClear = validation.BorderClear
+        result.LayoutReservedZonesClear = validation.ReservedZonesClear
+        result.LayoutOverlapClear = validation.OverlapClear
+        result.LayoutVisibleArea = validation.VisibleArea
+    End Sub
 
     Private Function ValidateLayout(finalRanges As IDictionary(Of String, LayoutRect),
                                     profile As SheetLayoutProfile,
-                                    reservedZones As List(Of ReservedZone)) As ValidationSummary
+                                    reservedZones As List(Of ReservedZone),
+                                    Optional emitWarnings As Boolean = True) As ValidationSummary
         Dim summary As New ValidationSummary()
 
         For Each kvp In finalRanges
@@ -813,7 +1187,7 @@ Public Class LayoutEngine
             If borderOk Then
                 Log("[VIEWLAYOUT][BORDER][OK] role=" & kvp.Key)
             Else
-                Warn("[VIEWLAYOUT][BORDER][FAIL] role=" & kvp.Key & " minX=" & FormatInvariant(kvp.Value.MinX) & " safeMinX=" & FormatInvariant(profile.SafeMinX))
+                TraceValidationWarning(emitWarnings, "[VIEWLAYOUT][BORDER][FAIL] role=" & kvp.Key & " minX=" & FormatInvariant(kvp.Value.MinX) & " safeMinX=" & FormatInvariant(profile.SafeMinX))
             End If
 
             Dim inside As Boolean = IsRangeInsideFreeArea(kvp.Value, profile.FreePolygon, Tolerance)
@@ -821,8 +1195,8 @@ Public Class LayoutEngine
             If inside Then
                 Log("[VIEWLAYOUT][VALIDATE][FREE_AREA][OK] role=" & kvp.Key)
             Else
-                Warn("[VIEWLAYOUT][FREE_AREA][FAIL] role=" & kvp.Key)
-                Warn("[VIEWLAYOUT][VALIDATE][FREE_AREA][WARN] role=" & kvp.Key)
+                TraceValidationWarning(emitWarnings, "[VIEWLAYOUT][FREE_AREA][FAIL] role=" & kvp.Key)
+                TraceValidationWarning(emitWarnings, "[VIEWLAYOUT][VALIDATE][FREE_AREA][WARN] role=" & kvp.Key)
             End If
         Next
 
@@ -837,7 +1211,7 @@ Public Class LayoutEngine
 
                 If IntersectsReservedZone(kvp.Value, zone, Tolerance) Then
                     summary.ReservedZonesClear = False
-                    Warn("[VIEWLAYOUT][VALIDATE][RESERVED][WARN] role=" & kvp.Key & " zone=" & zone.ZoneName)
+                    TraceValidationWarning(emitWarnings, "[VIEWLAYOUT][VALIDATE][RESERVED][WARN] role=" & kvp.Key & " zone=" & zone.ZoneName)
                 End If
             Next
         Next
@@ -849,7 +1223,7 @@ Public Class LayoutEngine
         If summary.OverlapClear Then
             Log("[VIEWLAYOUT][VALIDATE][OVERLAP][OK]")
         Else
-            Warn("[VIEWLAYOUT][VALIDATE][OVERLAP][WARN]")
+            TraceValidationWarning(emitWarnings, "[VIEWLAYOUT][VALIDATE][OVERLAP][WARN]")
         End If
 
         If finalRanges.ContainsKey("Base") AndAlso finalRanges.ContainsKey("Right") Then
@@ -879,6 +1253,14 @@ Public Class LayoutEngine
 
         Return summary
     End Function
+
+    Private Sub TraceValidationWarning(emitWarnings As Boolean, message As String)
+        If emitWarnings Then
+            Warn(message)
+        Else
+            Log(message)
+        End If
+    End Sub
 
     Private Function IsRangeInsideBorder(range As LayoutRect, profile As SheetLayoutProfile) As Boolean
         Return range.MinX >= profile.SafeMinX - Tolerance AndAlso
@@ -1114,6 +1496,13 @@ Public Class LayoutEngine
             Dim halfHeight As Double = height / 2.0
             Return New LayoutRect(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
         End Function
+
+        Public Function ToLogString() As String
+            Return "range=(" & MinX.ToString("0.######", CultureInfo.InvariantCulture) &
+                   "," & MinY.ToString("0.######", CultureInfo.InvariantCulture) &
+                   ")-(" & MaxX.ToString("0.######", CultureInfo.InvariantCulture) &
+                   "," & MaxY.ToString("0.######", CultureInfo.InvariantCulture) & ")"
+        End Function
     End Class
 
     Private Class LayoutViewInfo
@@ -1159,6 +1548,12 @@ Public Class LayoutEngine
         Public Property VisibleArea As Double
         Public Property FailureReason As String
         Public Property IsValid As Boolean
+    End Class
+
+    Private Class LayoutSnapshot
+        Public Property LayoutName As String
+        Public Property Scale As Double
+        Public Property Ranges As Dictionary(Of String, LayoutRect)
     End Class
 End Class
 

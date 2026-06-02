@@ -165,8 +165,11 @@ Public Class Form1
         AppendLog("BaseCandidateScale=" & result.BaseCandidateScale.ToString(CultureInfo.InvariantCulture))
         AppendLog("SelectedScale=" & result.SelectedScale.ToString(CultureInfo.InvariantCulture))
         AppendLog("PromotionApplied=" & result.PromotionApplied.ToString())
+        AppendLog("PromotionRejected=" & result.PromotionRejected.ToString())
         AppendLog("PromotionFromScale=" & result.PromotionFromScale.ToString(CultureInfo.InvariantCulture))
         AppendLog("LayoutWinner=" & If(String.IsNullOrWhiteSpace(result.LayoutWinnerName), "(sin layout)", result.LayoutWinnerName))
+        AppendLog("FallbackLayoutUsed=" & result.FallbackLayoutUsed.ToString())
+        AppendLog("FallbackLayoutReason=" & If(String.IsNullOrWhiteSpace(result.FallbackLayoutReason), "(sin motivo)", result.FallbackLayoutReason))
         AppendLog("SelectedScaleRaw=" & result.SelectedScaleRaw.ToString(CultureInfo.InvariantCulture))
         AppendLog("LayoutVisibleArea=" & result.LayoutVisibleArea.ToString(CultureInfo.InvariantCulture))
         AppendLog("InsideFreeArea Main=" & result.LayoutInsideFreeAreaMain.ToString() & " Right=" & result.LayoutInsideFreeAreaRight.ToString() & " Below=" & result.LayoutInsideFreeAreaBelow.ToString())
@@ -180,6 +183,15 @@ Public Class Form1
         AppendLog("PartsListSavedSettings=" & If(String.IsNullOrWhiteSpace(result.PartsListSavedSettings), "(sin settings)", result.PartsListSavedSettings))
         AppendLog("PartsListRows=" & result.PartsListRows.ToString(CultureInfo.InvariantCulture))
         AppendLog("PartsListColumns=" & result.PartsListColumns.ToString(CultureInfo.InvariantCulture))
+        AppendLog("FlatPatternRequested=" & result.FlatPatternRequested.ToString())
+        AppendLog("FlatPatternInserted=" & result.FlatPatternInserted.ToString())
+        AppendLog("FlatPatternMissing=" & result.FlatPatternMissing.ToString())
+        AppendLog("FlatPatternMessage=" & If(String.IsNullOrWhiteSpace(result.FlatPatternMessage), "(sin mensaje)", result.FlatPatternMessage))
+        AppendLog("FlatPatternScale=" & result.FlatPatternScale.ToString(CultureInfo.InvariantCulture))
+        AppendLog("FlatPatternRange=(" & result.FlatPatternRangeMinX.ToString(CultureInfo.InvariantCulture) &
+                  "," & result.FlatPatternRangeMinY.ToString(CultureInfo.InvariantCulture) &
+                  ")-(" & result.FlatPatternRangeMaxX.ToString(CultureInfo.InvariantCulture) &
+                  "," & result.FlatPatternRangeMaxY.ToString(CultureInfo.InvariantCulture) & ")")
 
         AppendLog("")
         AppendLog("TemplateEvaluations:")

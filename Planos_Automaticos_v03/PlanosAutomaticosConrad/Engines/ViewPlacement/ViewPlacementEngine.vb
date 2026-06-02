@@ -106,15 +106,31 @@ Public Class ViewPlacementEngine
             result.UsedTemplatePath = successfulProfile.TemplatePath
             result.SelectedTemplateFormat = successfulProfile.FormatName
 
+            If options.CreateFlatPatternView Then
+                Dim flatService As New FlatPatternViewService(_logger)
+                Try
+                    Dim activeSheet As Object = CallByName(draft, "ActiveSheet", CallType.Get)
+                    flatService.TryInsertFlatViewForPsm(session.ApplicationObject, draft, activeSheet, options, result, successfulProfile)
+                Catch ex As Exception
+                    result.FlatPatternInserted = False
+                    result.FlatPatternMessage = "Existe desarrollo, pero la vista flat no pudo insertarse de forma segura. Se continúa sin flat. " & ex.Message
+                    AddWarning(result, "[FLAT][VALIDATE][WARN] " & ex.Message)
+                    If Not options.ContinueWithoutFlatPattern Then
+                        Throw
+                    End If
+                End Try
+            ElseIf String.Equals(Path.GetExtension(options.ModelPath), ".par", StringComparison.OrdinalIgnoreCase) Then
+                result.FlatPatternRequested = False
+                result.FlatPatternInserted = False
+                result.FlatPatternMissing = False
+                result.FlatPatternMessage = "No aplica: modelo no PSM"
+            End If
+
             AddMessage(result, "[DFT][SAVE][TRY] " & outputDftPath)
             CallByName(draft, "SaveAs", CallType.Method, outputDftPath)
             AddMessage(result, "[DFT][SAVE][OK] " & outputDftPath)
             saved = True
-            result.Success = result.LayoutBorderClear AndAlso
-                             result.LayoutInsideFreeAreaMain AndAlso
-                             result.LayoutInsideFreeAreaRight AndAlso
-                             result.LayoutInsideFreeAreaBelow AndAlso
-                             result.LayoutReservedZonesClear
+            result.Success = HasRequiredPlacedViews(result)
         Catch ex As Exception
             result.Success = False
             AddError(result, ex.Message)
@@ -232,14 +248,12 @@ Public Class ViewPlacementEngine
                 Continue For
             End If
 
-            If Not evaluation.IsValid Then
-                AddWarning(result, "[TEMPLATE][REJECTED] format=" & evaluation.Profile.FormatName & " reason=" & evaluation.Reason)
-                Continue For
-            End If
-
             Dim draft As Object = Nothing
             Try
                 ResetAttemptState(result, evaluation.Profile)
+                If Not evaluation.IsValid Then
+                    AddMessage(result, "[TEMPLATE][TRY_WITH_FALLBACK] format=" & evaluation.Profile.FormatName & " reason=" & evaluation.Reason)
+                End If
                 AddMessage(result, "[DFT][CREATE_FROM_TEMPLATE][TRY] " & evaluation.Profile.TemplatePath)
                 draft = CreateDraftFromTemplate(app, evaluation.Profile.TemplatePath)
                 If draft Is Nothing Then
@@ -366,7 +380,19 @@ Public Class ViewPlacementEngine
         result.SelectedScale = BaseScale
         result.SelectedScaleRaw = 0.0
         result.PromotionApplied = False
+        result.PromotionRejected = False
         result.PromotionFromScale = 0.0
+        result.FallbackLayoutUsed = False
+        result.FallbackLayoutReason = String.Empty
+        result.FlatPatternRequested = False
+        result.FlatPatternInserted = False
+        result.FlatPatternMissing = False
+        result.FlatPatternMessage = String.Empty
+        result.FlatPatternScale = 0.0
+        result.FlatPatternRangeMinX = 0.0
+        result.FlatPatternRangeMinY = 0.0
+        result.FlatPatternRangeMaxX = 0.0
+        result.FlatPatternRangeMaxY = 0.0
         result.UsedTemplatePath = profile.TemplatePath
         result.SelectedTemplateFormat = profile.FormatName
     End Sub
@@ -997,7 +1023,45 @@ Public Class ViewPlacementEngine
         For Each [error] In _logger.Errors
             If Not result.Errors.Contains([error]) Then result.Errors.Add([error])
         Next
+
+        result.Warnings = FilterFinalWarnings(result)
     End Sub
+
+    Private Function FilterFinalWarnings(result As ViewPlacementResult) As List(Of String)
+        If result Is Nothing OrElse result.Warnings Is Nothing OrElse result.Warnings.Count = 0 Then
+            Return New List(Of String)()
+        End If
+
+        Return result.Warnings.
+            Where(Function(w) Not String.IsNullOrWhiteSpace(w) AndAlso
+                              Not w.StartsWith("[TEMPLATE][REJECTED]", StringComparison.OrdinalIgnoreCase) AndAlso
+                              Not ShouldFilterTemplateMissingWarning(w, result)).
+            Distinct().
+            ToList()
+    End Function
+
+    Private Function HasRequiredPlacedViews(result As ViewPlacementResult) As Boolean
+        If result Is Nothing OrElse result.PlacedViews Is Nothing Then
+            Return False
+        End If
+
+        Return result.PlacedViews.Any(Function(v) String.Equals(v.ViewRole, "Base", StringComparison.OrdinalIgnoreCase)) AndAlso
+               result.PlacedViews.Any(Function(v) String.Equals(v.ViewRole, "Right", StringComparison.OrdinalIgnoreCase)) AndAlso
+               result.PlacedViews.Any(Function(v) String.Equals(v.ViewRole, "Below", StringComparison.OrdinalIgnoreCase))
+    End Function
+
+    Private Function ShouldFilterTemplateMissingWarning(warning As String, result As ViewPlacementResult) As Boolean
+        If String.IsNullOrWhiteSpace(warning) OrElse
+           Not warning.StartsWith("[TEMPLATE][MISSING]", StringComparison.OrdinalIgnoreCase) Then
+            Return False
+        End If
+
+        If String.IsNullOrWhiteSpace(result.SelectedTemplateFormat) Then
+            Return True
+        End If
+
+        Return warning.IndexOf("format=" & result.SelectedTemplateFormat, StringComparison.OrdinalIgnoreCase) < 0
+    End Function
 
     Private Class BaseViewCandidate
         Public Sub New(orientationName As String, orientationValue As Integer, priority As Integer)
