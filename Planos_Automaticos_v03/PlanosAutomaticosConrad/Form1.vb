@@ -1,13 +1,17 @@
 Imports System.IO
 Imports System.Globalization
+Imports System.Diagnostics
+Imports System.Linq
 
 Public Class Form1
     Private _outputFolderSelectedManually As Boolean
     Private _updatingOutputFolder As Boolean
+    Private _selectedModelPaths As New List(Of String)()
 
     Private Sub Form1_Load(sender As Object, e As EventArgs) Handles MyBase.Load
         txtTemplateDftPath.Text = AppDefaults.DefaultA3Template
         txtCleanTemplateDftPath.Text = AppDefaults.DefaultCleanTemplate
+        txtMinimumVisualAreaRatio.Text = "0,10"
 
         WarnIfMissingDefaultTemplate("Plantilla A3", AppDefaults.DefaultA3Template)
         WarnIfMissingDefaultTemplate("Plantilla A4", AppDefaults.DefaultA4Template)
@@ -65,9 +69,16 @@ Public Class Form1
         Using dialog As New OpenFileDialog()
             dialog.Filter = "Solid Edge (*.par;*.psm;*.asm)|*.par;*.psm;*.asm|Todos (*.*)|*.*"
             dialog.CheckFileExists = True
+            dialog.Multiselect = True
 
             If dialog.ShowDialog(Me) = DialogResult.OK Then
-                txtModelPath.Text = dialog.FileName
+                _selectedModelPaths = dialog.FileNames.
+                    Where(Function(path) IsValidSolidEdgeModelPath(path)).
+                    Distinct(StringComparer.OrdinalIgnoreCase).
+                    ToList()
+
+                txtModelPath.Text = BuildModelSelectionSummary(_selectedModelPaths)
+                RefreshSelectedModelsList()
                 RecalculateOutputPaths(forceOutputFolder:=True)
             End If
         End Using
@@ -99,6 +110,10 @@ Public Class Form1
     End Sub
 
     Private Sub txtModelPath_TextChanged(sender As Object, e As EventArgs) Handles txtModelPath.TextChanged
+        If Not String.Equals(txtModelPath.Text.Trim(), BuildModelSelectionSummary(_selectedModelPaths), StringComparison.Ordinal) Then
+            _selectedModelPaths = New List(Of String)()
+        End If
+        RefreshSelectedModelsList()
         RecalculateOutputPaths(forceOutputFolder:=False)
     End Sub
 
@@ -123,37 +138,155 @@ Public Class Form1
         Dim logger As New AppLogger()
         AddHandler logger.MessageLogged, AddressOf HandleViewCreationLogProgress
         Dim engine As New ViewPlacementEngine(logger)
-        Dim options As New ViewPlacementOptions() With {
-            .ModelPath = txtModelPath.Text.Trim(),
-            .MainTemplateDftPath = txtTemplateDftPath.Text.Trim(),
-            .CleanTemplateDftPath = txtCleanTemplateDftPath.Text.Trim(),
-            .OutputFolder = txtOutputFolder.Text.Trim(),
-            .AllowOverwrite = False,
-            .AskBeforeOverwrite = True,
-            .SaveDraft = True,
-            .KeepDraftOpen = True,
-            .OpenSolidEdgeVisible = True
-        }
-
-        AppendLog("Creando DFT con vistas optimizadas...")
-        AppendLog("Modelo=" & options.ModelPath)
-        AppendLog("Plantilla DFT=" & options.MainTemplateDftPath)
-        AppendLog("Plantilla limpia=" & options.CleanTemplateDftPath)
-        AppendLog("Carpeta salida=" & options.OutputFolder)
-        AppendLog("AllowOverwrite=False")
-        AppendLog("AskBeforeOverwrite=True")
-        AppendLog("KeepDraftOpen=True")
-        AppendLog("")
-
-        SetProgress(40, "Conectando con Solid Edge")
-        SetProgress(50, "Creando DFT desde plantilla")
-        Dim result As ViewPlacementResult = engine.GenerateDraftViewsOnly(options)
-        RemoveHandler logger.MessageLogged, AddressOf HandleViewCreationLogProgress
-
-        If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
-            txtDraftOutputPreview.Text = result.OutputDftPath
+        Dim modelPaths As List(Of String) = GetSelectedModelPaths()
+        If modelPaths.Count = 0 Then
+            RemoveHandler logger.MessageLogged, AddressOf HandleViewCreationLogProgress
+            AppendLog("[UI][BATCH][WARN] No hay modelos válidos seleccionados.")
+            SetProgress(100, "Proceso terminado con errores")
+            Return
         End If
 
+        Dim minimumVisualAreaRatio As Double = ReadMinimumVisualAreaRatio()
+        Dim commonOutputFolder As String = txtOutputFolder.Text.Trim()
+        Dim useCommonOutputFolder As Boolean = _outputFolderSelectedManually AndAlso Not String.IsNullOrWhiteSpace(commonOutputFolder)
+        Dim lastSuccessfulOutputPath As String = String.Empty
+        Dim successCount As Integer = 0
+
+        For index As Integer = 0 To modelPaths.Count - 1
+            Dim modelPath As String = modelPaths(index)
+            Dim outputFolder As String = If(useCommonOutputFolder, commonOutputFolder, OutputPathService.BuildDefaultOutputFolder(modelPath))
+            Dim logStartIndex As Integer = txtConnectionLog.TextLength
+            Dim options As New ViewPlacementOptions() With {
+                .ModelPath = modelPath,
+                .MainTemplateDftPath = txtTemplateDftPath.Text.Trim(),
+                .CleanTemplateDftPath = txtCleanTemplateDftPath.Text.Trim(),
+                .OutputFolder = outputFolder,
+                .CreateIsometricView = True,
+                .CreateFlatPatternView = True,
+                .CreateMissingFlatPattern = False,
+                .ContinueWithoutFlatPattern = True,
+                .MinimumVisualAreaRatio = minimumVisualAreaRatio,
+                .LockPreferredTemplate = True,
+                .AllowOverwrite = False,
+                .AskBeforeOverwrite = True,
+                .SaveDraft = True,
+                .KeepDraftOpen = True,
+                .OpenSolidEdgeVisible = True
+            }
+
+            AppendLog("============================================================")
+            AppendLog(String.Format(CultureInfo.InvariantCulture, "[UI][BATCH] Archivo {0}/{1}", index + 1, modelPaths.Count))
+            AppendLog("Creando DFT con vistas optimizadas...")
+            AppendLog("Modelo=" & options.ModelPath)
+            AppendLog("Plantilla DFT=" & options.MainTemplateDftPath)
+            AppendLog("Plantilla limpia=" & options.CleanTemplateDftPath)
+            AppendLog("Carpeta salida=" & options.OutputFolder)
+            AppendLog("MinVisualAreaRatio=" & options.MinimumVisualAreaRatio.ToString(CultureInfo.InvariantCulture))
+            AppendLog("LockPreferredTemplate=" & options.LockPreferredTemplate.ToString())
+            AppendLog("AllowOverwrite=False")
+            AppendLog("AskBeforeOverwrite=True")
+            AppendLog("KeepDraftOpen=True")
+            AppendLog("")
+
+            SetProgress(Math.Min(95, 30 + CInt(((index + 1) / Math.Max(1.0, CDbl(modelPaths.Count))) * 60.0)), String.Format(CultureInfo.InvariantCulture, "Procesando archivo {0}/{1}", index + 1, modelPaths.Count))
+            Dim result As ViewPlacementResult = engine.GenerateDraftViewsOnly(options)
+
+            If index = modelPaths.Count - 1 AndAlso Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
+                txtDraftOutputPreview.Text = result.OutputDftPath
+            End If
+
+            AppendResultToLog(result)
+            SavePerFileCreationLog(modelPath, outputFolder, result, ExtractLogSegment(logStartIndex))
+
+            If result.Success Then
+                successCount += 1
+                If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
+                    lastSuccessfulOutputPath = result.OutputDftPath
+                End If
+            End If
+        Next
+
+        RemoveHandler logger.MessageLogged, AddressOf HandleViewCreationLogProgress
+
+        AppendLog("============================================================")
+        AppendLog(String.Format(CultureInfo.InvariantCulture, "[UI][BATCH][SUMMARY] OK={0} TOTAL={1}", successCount, modelPaths.Count))
+
+        If successCount > 0 Then
+            SetProgress(100, "Proceso por lote terminado")
+            If Not String.IsNullOrWhiteSpace(lastSuccessfulOutputPath) Then
+                OpenOutputLocation(lastSuccessfulOutputPath)
+            End If
+        Else
+            SetProgress(100, "Proceso por lote terminado con errores")
+        End If
+    End Sub
+
+    Private Function GetSelectedModelPaths() As List(Of String)
+        If _selectedModelPaths IsNot Nothing AndAlso _selectedModelPaths.Count > 0 Then
+            Return _selectedModelPaths.Where(Function(path) IsValidSolidEdgeModelPath(path)).ToList()
+        End If
+
+        Dim singlePath As String = txtModelPath.Text.Trim()
+        If IsValidSolidEdgeModelPath(singlePath) Then
+            Return New List(Of String) From {singlePath}
+        End If
+
+        Return New List(Of String)()
+    End Function
+
+    Private Function BuildModelSelectionSummary(modelPaths As IList(Of String)) As String
+        If modelPaths Is Nothing OrElse modelPaths.Count = 0 Then
+            Return String.Empty
+        End If
+
+        If modelPaths.Count = 1 Then
+            Return Path.GetFileName(modelPaths(0))
+        End If
+
+        Return String.Format(CultureInfo.InvariantCulture, "{0} archivos seleccionados", modelPaths.Count)
+    End Function
+
+    Private Sub RefreshSelectedModelsList()
+        lstSelectedModels.Items.Clear()
+
+        For Each modelPath In GetSelectedModelPaths()
+            lstSelectedModels.Items.Add(Path.GetFileName(modelPath))
+        Next
+    End Sub
+
+    Private Function ExtractLogSegment(startIndex As Integer) As String
+        Dim safeStartIndex As Integer = Math.Max(0, Math.Min(startIndex, txtConnectionLog.TextLength))
+        Return txtConnectionLog.Text.Substring(safeStartIndex)
+    End Function
+
+    Private Sub SavePerFileCreationLog(modelPath As String, outputFolder As String, result As ViewPlacementResult, logText As String)
+        Try
+            Dim targetFolder As String = String.Empty
+            Dim logBaseName As String = Path.GetFileNameWithoutExtension(modelPath)
+
+            If Not String.IsNullOrWhiteSpace(result.OutputDftPath) Then
+                targetFolder = Path.GetDirectoryName(result.OutputDftPath)
+                logBaseName = Path.GetFileNameWithoutExtension(result.OutputDftPath)
+            ElseIf Not String.IsNullOrWhiteSpace(outputFolder) Then
+                targetFolder = outputFolder
+            End If
+
+            If String.IsNullOrWhiteSpace(targetFolder) Then
+                AppendLog("[UI][SAVE_LOG][WARN] No se pudo resolver carpeta para guardar el log de: " & Path.GetFileName(modelPath))
+                Return
+            End If
+
+            Directory.CreateDirectory(targetFolder)
+
+            Dim logPath As String = Path.Combine(targetFolder, logBaseName & ".txt")
+            File.WriteAllText(logPath, logText)
+            AppendLog("[UI][SAVE_LOG][OK] Log guardado: " & logPath)
+        Catch ex As Exception
+            AppendLog("[UI][SAVE_LOG][WARN] No se pudo guardar el log de " & Path.GetFileName(modelPath) & ": " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub AppendResultToLog(result As ViewPlacementResult)
         AppendLog("Success=" & result.Success.ToString())
         AppendLog("OutputDftPath=" & If(String.IsNullOrWhiteSpace(result.OutputDftPath), "(sin ruta)", result.OutputDftPath))
         AppendLog("SelectedBaseOrientation=" & If(String.IsNullOrWhiteSpace(result.SelectedBaseOrientation), "(sin orientacion)", result.SelectedBaseOrientation))
@@ -232,13 +365,26 @@ Public Class Form1
         AppendLog("")
         AppendLog("Errors:")
         AppendLines(result.Errors)
-
-        If result.Success Then
-            SetProgress(100, "Proceso terminado")
-        Else
-            SetProgress(100, "Proceso terminado con errores")
-        End If
     End Sub
+
+    Private Function ReadMinimumVisualAreaRatio() As Double
+        Dim raw As String = If(txtMinimumVisualAreaRatio.Text, String.Empty).Trim()
+        If String.IsNullOrWhiteSpace(raw) Then
+            Return 0.1
+        End If
+
+        Dim parsed As Double
+        If Double.TryParse(raw, NumberStyles.Float, CultureInfo.CurrentCulture, parsed) OrElse
+           Double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, parsed) Then
+            parsed = Math.Max(0.01, Math.Min(0.95, parsed))
+            txtMinimumVisualAreaRatio.Text = parsed.ToString("0.##", CultureInfo.CurrentCulture)
+            Return parsed
+        End If
+
+        txtMinimumVisualAreaRatio.Text = "0,10"
+        AppendLog("[UI][MIN_VISUAL_AREA_RATIO][WARN] Valor no válido. Se usa 0,10.")
+        Return 0.1
+    End Function
 
     Private Sub HandleViewCreationLogProgress(message As String)
         If String.IsNullOrWhiteSpace(message) Then Return
@@ -260,7 +406,8 @@ Public Class Form1
     End Sub
 
     Private Sub RecalculateOutputPaths(forceOutputFolder As Boolean)
-        Dim modelPath As String = txtModelPath.Text.Trim()
+        Dim modelPaths As List(Of String) = GetSelectedModelPaths()
+        Dim modelPath As String = If(modelPaths.Count > 0, modelPaths(0), txtModelPath.Text.Trim())
         If Not IsValidSolidEdgeModelPath(modelPath) Then
             txtDraftOutputPreview.Text = String.Empty
             Return
@@ -277,7 +424,9 @@ Public Class Form1
     End Sub
 
     Private Sub RecalculateDraftPreview()
-        txtDraftOutputPreview.Text = OutputPathService.BuildDraftOutputPath(txtModelPath.Text.Trim(), txtOutputFolder.Text.Trim())
+        Dim modelPaths As List(Of String) = GetSelectedModelPaths()
+        Dim modelPath As String = If(modelPaths.Count > 0, modelPaths(0), txtModelPath.Text.Trim())
+        txtDraftOutputPreview.Text = OutputPathService.BuildDraftOutputPath(modelPath, txtOutputFolder.Text.Trim())
     End Sub
 
     Private Function IsValidSolidEdgeModelPath(modelPath As String) As Boolean
@@ -286,6 +435,49 @@ Public Class Form1
         Dim extension As String = Path.GetExtension(modelPath).ToLowerInvariant()
         Return extension = ".par" OrElse extension = ".psm" OrElse extension = ".asm"
     End Function
+
+    Private Sub OpenOutputLocation(outputFilePath As String)
+        If String.IsNullOrWhiteSpace(outputFilePath) Then
+            AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] Ruta de salida vacia. No se abre Explorer.")
+            Return
+        End If
+
+        Dim directoryPath As String = String.Empty
+
+        Try
+            directoryPath = Path.GetDirectoryName(outputFilePath)
+        Catch ex As Exception
+            AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo resolver la carpeta de salida: " & ex.Message)
+            Return
+        End Try
+
+        If File.Exists(outputFilePath) Then
+            Try
+                AppendLog("[UI][OPEN_OUTPUT_FOLDER][TRY] Seleccionando archivo en Explorer: " & outputFilePath)
+                Process.Start(New ProcessStartInfo("explorer.exe", "/select,""" & outputFilePath & """") With {
+                    .UseShellExecute = True
+                })
+                AppendLog("[UI][OPEN_OUTPUT_FOLDER][OK] Archivo seleccionado en Explorer: " & outputFilePath)
+                Return
+            Catch ex As Exception
+                AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo seleccionar el archivo. Se intentara abrir la carpeta: " & ex.Message)
+            End Try
+        End If
+
+        If Not String.IsNullOrWhiteSpace(directoryPath) AndAlso Directory.Exists(directoryPath) Then
+            Try
+                AppendLog("[UI][OPEN_OUTPUT_FOLDER][TRY] Abriendo carpeta en Explorer: " & directoryPath)
+                Process.Start(New ProcessStartInfo("explorer.exe", """" & directoryPath & """") With {
+                    .UseShellExecute = True
+                })
+                AppendLog("[UI][OPEN_OUTPUT_FOLDER][OK] Carpeta abierta en Explorer: " & directoryPath)
+            Catch ex As Exception
+                AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo abrir la carpeta de salida: " & ex.Message)
+            End Try
+        Else
+            AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No existe el archivo ni la carpeta de salida: " & outputFilePath)
+        End If
+    End Sub
 
     Private Sub WarnIfMissingDefaultTemplate(label As String, path As String)
         If Not File.Exists(path) Then

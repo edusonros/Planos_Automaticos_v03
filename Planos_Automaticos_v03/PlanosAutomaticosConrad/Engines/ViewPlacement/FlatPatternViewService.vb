@@ -5,7 +5,9 @@ Imports System.Linq
 Public Class FlatPatternViewService
     Private Const SheetMetalFlatViewType As Integer = 2
     Private Const FlatOrientationTop As Integer = 1
-    Private Const SlotMinX As Double = 0.015
+    Private Const ReferenceSheetWidth As Double = 0.42
+    Private Const ReferenceSheetHeight As Double = 0.297
+    Private Const SlotMinX As Double = 0.0156
     Private Const SlotMinY As Double = 0.01
     Private Const SlotMaxX As Double = 0.2198
     Private Const SlotMaxY As Double = 0.0869
@@ -79,7 +81,7 @@ Public Class FlatPatternViewService
                 Throw New InvalidOperationException("No se pudo obtener DrawingViews para insertar la vista flat.")
             End If
 
-            Dim slot As FlatSlot = ResolveFlatSlot(profile)
+            Dim slot As FlatSlot = ResolveFlatSlot(profile, result)
             Dim initialScale As Double = 0.1
             Dim centerX As Double = (slot.MinX + slot.MaxX) / 2.0
             Dim centerY As Double = (slot.MinY + slot.MaxY) / 2.0
@@ -95,6 +97,17 @@ Public Class FlatPatternViewService
                 result.FlatPatternInserted = False
                 result.FlatPatternMissing = False
                 result.FlatPatternMessage = "Existe desarrollo, pero Solid Edge no ha generado geometría válida para la vista flat. Se continúa sin flat."
+                Warn(result, "[FLAT][RANGE][INVALID]")
+                DeleteInvalidView(flatView, result)
+                Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
+                Return False
+            End If
+
+            RotateFlatToMatchMainLayout(app, flatView, range, result)
+            If Not TryReadRange(flatView, range) Then
+                result.FlatPatternInserted = False
+                result.FlatPatternMissing = False
+                result.FlatPatternMessage = "Existe desarrollo, pero Solid Edge no ha generado geometría válida para la vista flat tras ajustar la orientación. Se continúa sin flat."
                 Warn(result, "[FLAT][RANGE][INVALID]")
                 DeleteInvalidView(flatView, result)
                 Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
@@ -118,60 +131,79 @@ Public Class FlatPatternViewService
             result.FlatPatternScale = standardScale
             Log(result, "[FLAT][SCALE][STANDARD] " & FormatInvariant(standardScale))
 
-            If Not ApplyScale(flatView, standardScale) Then
-                result.FlatPatternInserted = False
-                result.FlatPatternMissing = False
-                result.FlatPatternMessage = "Existe desarrollo, pero no se pudo aplicar una escala válida a la vista flat. Se continúa sin flat."
-                Warn(result, "[FLAT][VALIDATE][WARN] no_se_pudo_aplicar_escala")
-                DeleteInvalidView(flatView, result)
-                Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
-                Return False
-            End If
-
-            SafeUpdateView(app, flatView)
-
-            If Not TryReadRange(flatView, range) Then
-                result.FlatPatternInserted = False
-                result.FlatPatternMissing = False
-                result.FlatPatternMessage = "Existe desarrollo, pero Solid Edge no ha generado geometría válida para la vista flat. Se continúa sin flat."
-                Warn(result, "[FLAT][RANGE][INVALID]")
-                DeleteInvalidView(flatView, result)
-                Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
-                Return False
-            End If
-
-            Dim targetCenterX As Double = centerX
-            Dim targetCenterY As Double = centerY
-            If Not CenterView(app, flatView, targetCenterX, targetCenterY) Then
-                result.FlatPatternInserted = False
-                result.FlatPatternMissing = False
-                result.FlatPatternMessage = "Existe desarrollo, pero no se pudo centrar la vista flat en la zona prevista. Se continúa sin flat."
-                Warn(result, "[FLAT][CENTER][OK] False")
-                DeleteInvalidView(flatView, result)
-                Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
-                Return False
-            End If
-            Log(result, "[FLAT][CENTER][OK]")
-
-            SafeUpdateView(app, flatView)
-
-            If Not TryReadRange(flatView, range) Then
-                result.FlatPatternInserted = False
-                result.FlatPatternMissing = False
-                result.FlatPatternMessage = "Existe desarrollo, pero Solid Edge no ha generado geometría válida para la vista flat. Se continúa sin flat."
-                Warn(result, "[FLAT][RANGE][INVALID]")
-                DeleteInvalidView(flatView, result)
-                Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
-                Return False
-            End If
-
-            result.FlatPatternRangeMinX = range.MinX
-            result.FlatPatternRangeMinY = range.MinY
-            result.FlatPatternRangeMaxX = range.MaxX
-            result.FlatPatternRangeMaxY = range.MaxY
-
+            Dim finalScale As Double = standardScale
             Dim validationMessage As String = String.Empty
-            If Not ValidateFlatPlacement(range, slot, profile, result, validationMessage) Then
+            Dim fitted As Boolean = False
+
+            Do While finalScale > 0
+                Log(result, "[FLAT][FIT][TRY] scale=" & FormatInvariant(finalScale))
+
+                If Not ApplyScale(flatView, finalScale) Then
+                    result.FlatPatternInserted = False
+                    result.FlatPatternMissing = False
+                    result.FlatPatternMessage = "Existe desarrollo, pero no se pudo aplicar una escala válida a la vista flat. Se continúa sin flat."
+                    Warn(result, "[FLAT][VALIDATE][WARN] no_se_pudo_aplicar_escala")
+                    DeleteInvalidView(flatView, result)
+                    Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
+                    Return False
+                End If
+
+                SafeUpdateView(app, flatView)
+
+                If Not TryReadRange(flatView, range) Then
+                    result.FlatPatternInserted = False
+                    result.FlatPatternMissing = False
+                    result.FlatPatternMessage = "Existe desarrollo, pero Solid Edge no ha generado geometría válida para la vista flat. Se continúa sin flat."
+                    Warn(result, "[FLAT][RANGE][INVALID]")
+                    DeleteInvalidView(flatView, result)
+                    Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
+                    Return False
+                End If
+
+                If Not CenterView(app, flatView, centerX, centerY) Then
+                    result.FlatPatternInserted = False
+                    result.FlatPatternMissing = False
+                    result.FlatPatternMessage = "Existe desarrollo, pero no se pudo centrar la vista flat en la zona prevista. Se continúa sin flat."
+                    Warn(result, "[FLAT][CENTER][OK] False")
+                    DeleteInvalidView(flatView, result)
+                    Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
+                    Return False
+                End If
+                Log(result, "[FLAT][CENTER][OK]")
+
+                SafeUpdateView(app, flatView)
+
+                If Not TryReadRange(flatView, range) Then
+                    result.FlatPatternInserted = False
+                    result.FlatPatternMissing = False
+                    result.FlatPatternMessage = "Existe desarrollo, pero Solid Edge no ha generado geometría válida para la vista flat. Se continúa sin flat."
+                    Warn(result, "[FLAT][RANGE][INVALID]")
+                    DeleteInvalidView(flatView, result)
+                    Log(result, "[FLAT][SUMMARY] inserted=False missing=False continue=" & continueWithoutFlat.ToString())
+                    Return False
+                End If
+
+                result.FlatPatternRangeMinX = range.MinX
+                result.FlatPatternRangeMinY = range.MinY
+                result.FlatPatternRangeMaxX = range.MaxX
+                result.FlatPatternRangeMaxY = range.MaxY
+
+                validationMessage = String.Empty
+                If ValidateFlatPlacement(range, slot, profile, result, validationMessage) Then
+                    fitted = True
+                    Exit Do
+                End If
+
+                Dim nextScale As Double = GetNextStandardScaleBelow(finalScale)
+                If nextScale <= 0 OrElse Math.Abs(nextScale - finalScale) < 0.0000001 Then
+                    Exit Do
+                End If
+
+                Warn(result, "[FLAT][FIT][RETRY_SCALE_DOWN] " & FormatInvariant(nextScale))
+                finalScale = nextScale
+            Loop
+
+            If Not fitted Then
                 result.FlatPatternInserted = False
                 result.FlatPatternMissing = False
                 result.FlatPatternMessage = validationMessage
@@ -190,7 +222,7 @@ Public Class FlatPatternViewService
                 .OrientationName = "Top",
                 .X = range.CenterX,
                 .Y = range.CenterY,
-                .Scale = standardScale,
+                .Scale = finalScale,
                 .RangeMinX = range.MinX,
                 .RangeMinY = range.MinY,
                 .RangeMaxX = range.MaxX,
@@ -421,8 +453,40 @@ Public Class FlatPatternViewService
                range.MaxY > placed.RangeMinY + ClearanceMargin
     End Function
 
-    Private Function ResolveFlatSlot(profile As SheetLayoutProfile) As FlatSlot
-        Dim slot As New FlatSlot(SlotMinX, SlotMinY, SlotMaxX, SlotMaxY)
+    Private Function ResolveFlatSlot(profile As SheetLayoutProfile, result As ViewPlacementResult) As FlatSlot
+        Dim sheetWidth As Double = If(profile Is Nothing, ReferenceSheetWidth, profile.SheetWidth)
+        Dim sheetHeight As Double = If(profile Is Nothing, ReferenceSheetHeight, profile.SheetHeight)
+        Dim safeMinX As Double = If(profile Is Nothing, 0.01, profile.SafeMinX)
+        Dim safeMinY As Double = If(profile Is Nothing, 0.01, profile.SafeMinY)
+        Dim safeMaxX As Double = If(profile Is Nothing, sheetWidth - 0.01, profile.SafeMaxX)
+
+        Dim mainViews = result.PlacedViews.
+            Where(Function(v) v IsNot Nothing AndAlso
+                              (String.Equals(v.ViewRole, "Base", StringComparison.OrdinalIgnoreCase) OrElse
+                               String.Equals(v.ViewRole, "Right", StringComparison.OrdinalIgnoreCase) OrElse
+                               String.Equals(v.ViewRole, "Below", StringComparison.OrdinalIgnoreCase))).
+            ToList()
+
+        If mainViews.Count > 0 Then
+            Dim groupMinX As Double = mainViews.Min(Function(v) v.RangeMinX)
+            Dim groupMaxX As Double = mainViews.Max(Function(v) v.RangeMaxX)
+            Dim groupMinY As Double = mainViews.Min(Function(v) v.RangeMinY)
+            Dim groupWidth As Double = Math.Max(0.08, groupMaxX - groupMinX)
+
+            Dim minX As Double = Math.Max(groupMinX, safeMinX + 0.02)
+            Dim maxX As Double = Math.Min(groupMinX + Math.Max(0.1, groupWidth * 0.52), groupMaxX - 0.02)
+            Dim minY As Double = safeMinY + 0.03
+            Dim maxY As Double = Math.Min(groupMinY - 0.012, safeMinY + 0.1)
+
+            If maxX - minX >= 0.06 AndAlso maxY - minY >= 0.035 Then
+                Return New FlatSlot(minX, minY, maxX, maxY)
+            End If
+        End If
+
+        Dim slot As New FlatSlot(SlotMinX / ReferenceSheetWidth * sheetWidth,
+                                 SlotMinY / ReferenceSheetHeight * sheetHeight,
+                                 SlotMaxX / ReferenceSheetWidth * sheetWidth,
+                                 SlotMaxY / ReferenceSheetHeight * sheetHeight)
 
         If profile Is Nothing Then
             Return slot
@@ -433,6 +497,46 @@ Public Class FlatPatternViewService
                             Math.Min(slot.MaxX, profile.SafeMaxX),
                             Math.Min(slot.MaxY, profile.SafeMaxY))
     End Function
+
+    Private Sub RotateFlatToMatchMainLayout(app As Object, view As Object, range As FlatRange, result As ViewPlacementResult)
+        If view Is Nothing OrElse range Is Nothing Then
+            Return
+        End If
+
+        Dim baseView = result.PlacedViews.FirstOrDefault(Function(v) v IsNot Nothing AndAlso String.Equals(v.ViewRole, "Base", StringComparison.OrdinalIgnoreCase))
+        If baseView Is Nothing Then
+            Return
+        End If
+
+        Dim shouldBeHorizontal As Boolean = baseView.Width > baseView.Height
+        If Not shouldBeHorizontal OrElse range.Width >= range.Height Then
+            Return
+        End If
+
+        Try
+            Dim currentRotation As Double = 0.0
+            Try
+                CallByName(view, "GetRotationAngle", CallType.Method, currentRotation)
+            Catch
+                Try
+                    currentRotation = Convert.ToDouble(CallByName(view, "RotationAngle", CallType.Get), CultureInfo.InvariantCulture)
+                Catch
+                    currentRotation = 0.0
+                End Try
+            End Try
+
+            Try
+                CallByName(view, "SetRotationAngle", CallType.Method, currentRotation - (Math.PI / 2.0))
+            Catch
+                CallByName(view, "RotationAngle", CallType.Let, currentRotation - (Math.PI / 2.0))
+            End Try
+
+            Log(result, "[FLAT][ROTATE][APPLY] -90")
+            SafeUpdateView(app, view)
+        Catch ex As Exception
+            Warn(result, "[FLAT][ROTATE][WARN] " & ex.Message)
+        End Try
+    End Sub
 
     Private Function GetNearestStandardScaleBelow(value As Double) As Double
         Dim allowed As Double() = {1.0, 0.75, 0.5, 0.4, 0.333333, 0.25, 0.2, 0.1, 0.05, 0.025, 0.02, 0.01}
@@ -448,6 +552,27 @@ Public Class FlatPatternViewService
         Next
 
         Return 0.01
+    End Function
+
+    Private Function GetNextStandardScaleBelow(current As Double) As Double
+        Dim allowed As Double() = {1.0, 0.75, 0.5, 0.4, 0.333333, 0.25, 0.2, 0.1, 0.05, 0.025, 0.02, 0.01}
+
+        For index As Integer = 0 To allowed.Length - 1
+            If Math.Abs(allowed(index) - current) < 0.0000001 Then
+                If index + 1 < allowed.Length Then
+                    Return allowed(index + 1)
+                End If
+                Return 0.0
+            End If
+        Next
+
+        For Each scale In allowed
+            If scale < current - 0.0000001 Then
+                Return scale
+            End If
+        Next
+
+        Return 0.0
     End Function
 
     Private Sub DeleteInvalidView(view As Object, result As ViewPlacementResult)

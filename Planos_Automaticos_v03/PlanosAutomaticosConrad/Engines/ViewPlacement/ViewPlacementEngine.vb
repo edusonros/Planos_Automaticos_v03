@@ -9,6 +9,7 @@ Public Class ViewPlacementEngine
     Private Const OrientationFront As Integer = 4
     Private Const OrientationBottom As Integer = 5
     Private Const OrientationBack As Integer = 6
+    Private Const IgTopFrontRightView As Integer = 9
     Private Const DesignedViewType As Integer = 0
     Private Const BaseScale As Double = 1.0
     Private Const BaseX As Double = 0.2
@@ -16,6 +17,13 @@ Public Class ViewPlacementEngine
     Private Const FoldDown As Integer = 2
     Private Const FoldRight As Integer = 3
     Private Const FoldProjectionMargin As Double = 0.03
+    Private Const ReferenceSheetWidth As Double = 0.42
+    Private Const ReferenceSheetHeight As Double = 0.297
+    Private Const IsoRefMinX As Double = 0.3163
+    Private Const IsoRefMinY As Double = 0.04
+    Private Const IsoRefMaxX As Double = 0.4098
+    Private Const IsoRefMaxY As Double = 0.1013
+    Private Const IsoPaddingFactor As Double = 0.9
 
     Private ReadOnly _logger As AppLogger
 
@@ -215,7 +223,7 @@ Public Class ViewPlacementEngine
             Dim probeViews As Dictionary(Of String, Object) = Nothing
             BuildViewsOnDraft(app, probeDraft, options.ModelPath, winner, result, probeViews)
 
-            Return layoutEngine.EvaluateTemplateCandidates(options.ModelPath, probeViews, options.MainTemplateDftPath, result)
+            Return layoutEngine.EvaluateTemplateCandidates(options.ModelPath, probeViews, options.MainTemplateDftPath, result, options.MinimumVisualAreaRatio, options.LockPreferredTemplate)
         Finally
             If probeDraft IsNot Nothing Then
                 Try
@@ -270,12 +278,16 @@ Public Class ViewPlacementEngine
                 partsListEngine.EnsurePartList(draft, finalSheet, layoutViews("Base"), result.PlacedViews, result, evaluation.Profile)
 
                 Dim layoutEngine As New LayoutEngine(_logger)
-                Dim layoutOk As Boolean = layoutEngine.OptimizeMainViews(app, layoutViews, result, options.ModelPath, evaluation.Profile)
+                Dim layoutOk As Boolean = layoutEngine.OptimizeMainViews(app, layoutViews, result, options.ModelPath, evaluation.Profile, options.MinimumVisualAreaRatio)
                 If Not layoutOk Then
                     AddWarning(result, "[TEMPLATE][REJECTED] format=" & evaluation.Profile.FormatName & " reason=layout_invalid_after_apply")
                     CloseDraftQuietly(draft, result)
                     draft = Nothing
                     Continue For
+                End If
+
+                If options.CreateIsometricView Then
+                    TryInsertIsometricView(app, draft, finalSheet, options, result, evaluation.Profile)
                 End If
 
                 successfulProfile = evaluation.Profile
@@ -581,6 +593,144 @@ Public Class ViewPlacementEngine
         Return CallByName(drawingViews, "AddPartView", CallType.Method, modelLink, GetOrientationValue(orientationName), scale, x, y, DesignedViewType)
     End Function
 
+    Private Sub TryInsertIsometricView(app As Object,
+                                       draft As Object,
+                                       sheet As Object,
+                                       options As ViewPlacementOptions,
+                                       result As ViewPlacementResult,
+                                       profile As SheetLayoutProfile)
+        AddMessage(result, "[VIEW][ISO][ENTER]")
+
+        If options Is Nothing OrElse Not options.CreateIsometricView Then
+            AddMessage(result, "[VIEW][ISO][SKIP] requested=False")
+            Return
+        End If
+
+        If draft Is Nothing OrElse sheet Is Nothing Then
+            AddWarning(result, "[VIEW][ISO][WARN] draft_or_sheet_missing")
+            Return
+        End If
+
+        If result.PlacedViews.Any(Function(v) v IsNot Nothing AndAlso String.Equals(v.ViewRole, "Isometric", StringComparison.OrdinalIgnoreCase)) Then
+            AddMessage(result, "[VIEW][ISO][SKIP] already_inserted")
+            Return
+        End If
+
+        Dim drawingViews As Object = Nothing
+        Dim isoView As Object = Nothing
+
+        Try
+            drawingViews = CallByName(sheet, "DrawingViews", CallType.Get)
+            If drawingViews Is Nothing Then
+                Throw New InvalidOperationException("No se pudo obtener DrawingViews para la vista isometrica.")
+            End If
+
+            Dim modelLink As Object = AddModelLink(draft, options.ModelPath)
+            Dim slot As ViewRangeInfo = ResolveIsoSlot(profile, result)
+            Dim centerX As Double = (slot.MinX + slot.MaxX) / 2.0
+            Dim centerY As Double = (slot.MinY + slot.MaxY) / 2.0
+            Dim initialScale As Double = Math.Max(0.01, Math.Min(0.1, If(result.SelectedScale > 0, result.SelectedScale * 0.45, 0.045)))
+            Dim extension As String = Path.GetExtension(options.ModelPath).ToLowerInvariant()
+            Dim usedMethod As String = String.Empty
+
+            AddMessage(result, "[VIEW][ISO][INSERT][TRY] orientation=igTopFrontRightView")
+            If extension = ".asm" Then
+                usedMethod = "AddAssemblyView"
+                isoView = CallByName(drawingViews, "AddAssemblyView", CallType.Method, modelLink, IgTopFrontRightView, initialScale, centerX, centerY, DesignedViewType)
+            ElseIf extension = ".psm" Then
+                usedMethod = "AddSheetMetalView"
+                isoView = CallByName(drawingViews, "AddSheetMetalView", CallType.Method, modelLink, IgTopFrontRightView, initialScale, centerX, centerY, DesignedViewType)
+            Else
+                usedMethod = "AddPartView"
+                isoView = CallByName(drawingViews, "AddPartView", CallType.Method, modelLink, IgTopFrontRightView, initialScale, centerX, centerY, DesignedViewType)
+            End If
+            AddMessage(result, "[VIEW][ISO][INSERT][OK] method=" & usedMethod)
+
+            ForceUpdateView(isoView, "[VIEW][ISO][FORCE_UPDATE]", result)
+
+            Dim box As ViewRangeInfo = Nothing
+            If Not TryGetViewRange(isoView, box, result, "[VIEW][ISO][RANGE]") Then
+                Throw New InvalidOperationException("No se pudo leer DrawingView.Range de la vista isometrica.")
+            End If
+
+            Dim rawScale As Double = Math.Min(slot.Width / Math.Max(box.Width, 0.000001),
+                                              slot.Height / Math.Max(box.Height, 0.000001)) * IsoPaddingFactor
+            Dim standardScale As Double = GetNearestStandardScaleBelow(rawScale)
+            AddMessage(result, "[VIEW][ISO][SCALE][RAW] " & FormatNumberInvariant(rawScale))
+            AddMessage(result, "[VIEW][ISO][SCALE][STANDARD] " & FormatNumberInvariant(standardScale))
+
+            Dim finalScale As Double = standardScale
+            Dim fitted As Boolean = False
+
+            Do While finalScale > 0
+                AddMessage(result, "[VIEW][ISO][FIT][TRY] scale=" & FormatNumberInvariant(finalScale))
+
+                If Not (TrySetProperty(isoView, "ScaleFactor", finalScale) OrElse TrySetProperty(isoView, "Scale", finalScale)) Then
+                    Throw New InvalidOperationException("No se pudo aplicar escala a la vista isometrica.")
+                End If
+
+                ForceUpdateView(isoView, "[VIEW][ISO][FORCE_UPDATE]", result)
+                If Not TryGetViewRange(isoView, box, result, "[VIEW][ISO][RANGE]") Then
+                    Throw New InvalidOperationException("No se pudo leer DrawingView.Range tras escalar la vista isometrica.")
+                End If
+
+                Dim targetLeft As Double = slot.MinX + ((slot.Width - box.Width) / 2.0)
+                Dim targetTop As Double = slot.MaxY - ((slot.Height - box.Height) / 2.0)
+                If Not MoveViewTopLeft(app, isoView, targetLeft, targetTop, result, "[VIEW][ISO]") Then
+                    Throw New InvalidOperationException("No se pudo posicionar la vista isometrica en el slot previsto.")
+                End If
+
+                ForceUpdateView(isoView, "[VIEW][ISO][FORCE_UPDATE]", result)
+                If Not TryGetViewRange(isoView, box, result, "[VIEW][ISO][RANGE]") Then
+                    Throw New InvalidOperationException("No se pudo leer DrawingView.Range final de la vista isometrica.")
+                End If
+
+                If box.MinX >= slot.MinX AndAlso box.MaxX <= slot.MaxX AndAlso box.MinY >= slot.MinY AndAlso box.MaxY <= slot.MaxY Then
+                    fitted = True
+                    Exit Do
+                End If
+
+                Dim nextScale As Double = GetNextStandardScaleBelow(finalScale)
+                If nextScale <= 0 OrElse Math.Abs(nextScale - finalScale) < 0.0000001 Then
+                    Exit Do
+                End If
+
+                AddWarning(result, "[VIEW][ISO][FIT][RETRY_SCALE_DOWN] " & FormatNumberInvariant(nextScale))
+                finalScale = nextScale
+            Loop
+
+            If Not fitted Then
+                Throw New InvalidOperationException("La vista isometrica no cabe en el slot previsto.")
+            End If
+
+            result.PlacedViews.Add(New PlacedViewInfo() With {
+                .ViewName = If(String.IsNullOrWhiteSpace(SafeGetString(isoView, "Name")), "Isometric", SafeGetString(isoView, "Name")),
+                .ViewRole = "Isometric",
+                .OrientationName = "igTopFrontRightView",
+                .X = box.CenterX,
+                .Y = box.CenterY,
+                .Scale = finalScale,
+                .RangeMinX = box.MinX,
+                .RangeMinY = box.MinY,
+                .RangeMaxX = box.MaxX,
+                .RangeMaxY = box.MaxY,
+                .Width = box.Width,
+                .Height = box.Height,
+                .IsIsometric = True,
+                .IsFlatPattern = False
+            })
+            AddMessage(result, "[VIEW][ISO][OK]")
+        Catch ex As Exception
+            AddWarning(result, "[VIEW][ISO][WARN] " & ex.Message)
+            If isoView IsNot Nothing Then
+                Try
+                    CallByName(isoView, "Delete", CallType.Method)
+                Catch
+                End Try
+            End If
+        End Try
+    End Sub
+
     Private Function OrientBaseViewForHorizontalSheet(baseView As Object, winner As BaseViewCandidate, result As ViewPlacementResult) As Double
         Dim measuredWidth As Double = If(winner IsNot Nothing AndAlso winner.Range IsNot Nothing, winner.Range.Width, 0.0)
         Dim measuredHeight As Double = If(winner IsNot Nothing AndAlso winner.Range IsNot Nothing, winner.Range.Height, 0.0)
@@ -698,6 +848,17 @@ Public Class ViewPlacementEngine
 
     Private Function AddModelLink(draft As Object, modelPath As String) As Object
         Dim links As Object = CallByName(draft, "ModelLinks", CallType.Get)
+
+        Try
+            For Each existingLink As Object In links
+                Dim existingPath As String = SafeGetString(existingLink, "FileName")
+                If String.Equals(existingPath, modelPath, StringComparison.OrdinalIgnoreCase) Then
+                    Return existingLink
+                End If
+            Next
+        Catch
+        End Try
+
         Return CallByName(links, "Add", CallType.Method, modelPath)
     End Function
 
@@ -751,9 +912,105 @@ Public Class ViewPlacementEngine
                 Return OrientationRight
             Case "Front"
                 Return OrientationFront
+            Case "TopFrontRight"
+                Return IgTopFrontRightView
             Case Else
                 Return OrientationFront
         End Select
+    End Function
+
+    Private Function ResolveIsoSlot(profile As SheetLayoutProfile, result As ViewPlacementResult) As ViewRangeInfo
+        Dim sheetWidth As Double = If(profile Is Nothing, ReferenceSheetWidth, profile.SheetWidth)
+        Dim sheetHeight As Double = If(profile Is Nothing, ReferenceSheetHeight, profile.SheetHeight)
+
+        Dim safeMinX As Double = If(profile Is Nothing, 0.01, profile.SafeMinX)
+        Dim safeMinY As Double = If(profile Is Nothing, 0.01, profile.SafeMinY)
+        Dim safeMaxX As Double = If(profile Is Nothing, sheetWidth - 0.01, profile.SafeMaxX)
+        Dim safeMaxY As Double = If(profile Is Nothing, sheetHeight - 0.01, profile.SafeMaxY)
+
+        Dim mainViews = result.PlacedViews.
+            Where(Function(v) v IsNot Nothing AndAlso
+                              (String.Equals(v.ViewRole, "Base", StringComparison.OrdinalIgnoreCase) OrElse
+                               String.Equals(v.ViewRole, "Right", StringComparison.OrdinalIgnoreCase) OrElse
+                               String.Equals(v.ViewRole, "Below", StringComparison.OrdinalIgnoreCase))).
+            ToList()
+
+        If mainViews.Count > 0 Then
+            Dim groupMinX As Double = mainViews.Min(Function(v) v.RangeMinX)
+            Dim groupMaxX As Double = mainViews.Max(Function(v) v.RangeMaxX)
+            Dim groupMinY As Double = mainViews.Min(Function(v) v.RangeMinY)
+            Dim groupWidth As Double = Math.Max(0.06, groupMaxX - groupMinX)
+
+            Dim minX As Double = Math.Max(groupMaxX + 0.018, safeMinX + (sheetWidth * 0.72))
+            Dim maxX As Double = safeMaxX - 0.01
+            Dim minY As Double = safeMinY + 0.035
+            Dim maxY As Double = Math.Min(groupMinY - 0.01, safeMinY + 0.13)
+
+            If maxX - minX >= 0.035 AndAlso maxY - minY >= 0.05 Then
+                Return New ViewRangeInfo With {
+                    .MinX = minX,
+                    .MinY = minY,
+                    .MaxX = maxX,
+                    .MaxY = maxY
+                }
+            End If
+        End If
+
+        Dim fallbackMinX As Double = IsoRefMinX / ReferenceSheetWidth * sheetWidth
+        Dim fallbackMinY As Double = IsoRefMinY / ReferenceSheetHeight * sheetHeight
+        Dim fallbackMaxX As Double = IsoRefMaxX / ReferenceSheetWidth * sheetWidth
+        Dim fallbackMaxY As Double = IsoRefMaxY / ReferenceSheetHeight * sheetHeight
+
+        If profile IsNot Nothing Then
+            fallbackMinX = Math.Max(fallbackMinX, profile.SafeMinX)
+            fallbackMinY = Math.Max(fallbackMinY, profile.SafeMinY)
+            fallbackMaxX = Math.Min(fallbackMaxX, profile.SafeMaxX)
+            fallbackMaxY = Math.Min(fallbackMaxY, profile.SafeMaxY)
+        End If
+
+        Return New ViewRangeInfo With {
+            .MinX = fallbackMinX,
+            .MinY = fallbackMinY,
+            .MaxX = fallbackMaxX,
+            .MaxY = fallbackMaxY
+        }
+    End Function
+
+    Private Function GetNearestStandardScaleBelow(value As Double) As Double
+        Dim allowed As Double() = {1.0, 0.75, 0.5, 0.4, 0.333333, 0.25, 0.2, 0.1, 0.05, 0.025, 0.02, 0.01}
+
+        If value >= 1.0 Then
+            Return 1.0
+        End If
+
+        For Each scaleValue In allowed
+            If scaleValue <= value + 0.0000001 Then
+                Return scaleValue
+            End If
+        Next
+
+        Return 0.01
+    End Function
+
+    Private Function GetNextStandardScaleBelow(current As Double) As Double
+        Dim allowed As Double() = {1.0, 0.75, 0.5, 0.4, 0.333333, 0.25, 0.2, 0.1, 0.05, 0.025, 0.02, 0.01}
+
+        For index As Integer = 0 To allowed.Length - 1
+            If Math.Abs(allowed(index) - current) < 0.0000001 Then
+                If index + 1 < allowed.Length Then
+                    Return allowed(index + 1)
+                End If
+                Return 0.0
+            End If
+        Next
+
+        For Each scaleValue In allowed
+            If scaleValue < current - 0.0000001 Then
+                Return scaleValue
+            End If
+        Next
+
+        Return 0.0
     End Function
 
     Private Function GetBaseInsertMethodName(modelPath As String) As String
@@ -933,6 +1190,15 @@ Public Class ViewPlacementEngine
         End Try
     End Function
 
+    Private Function TrySetProperty(target As Object, propertyName As String, value As Object) As Boolean
+        Try
+            CallByName(target, propertyName, CallType.Let, value)
+            Return True
+        Catch
+            Return False
+        End Try
+    End Function
+
     Private Function BuildPlacedViewInfoFromRange(view As Object, viewRole As String, orientationName As String, x As Double, y As Double, scale As Double, logPrefix As String, result As ViewPlacementResult) As PlacedViewInfo
         Dim box As ViewRangeInfo = Nothing
 
@@ -1095,6 +1361,18 @@ Public Class ViewPlacementEngine
         Public ReadOnly Property Height As Double
             Get
                 Return Math.Abs(MaxY - MinY)
+            End Get
+        End Property
+
+        Public ReadOnly Property CenterX As Double
+            Get
+                Return (MinX + MaxX) / 2.0
+            End Get
+        End Property
+
+        Public ReadOnly Property CenterY As Double
+            Get
+                Return (MinY + MaxY) / 2.0
             End Get
         End Property
 

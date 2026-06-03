@@ -6,8 +6,10 @@ Public Class LayoutEngine
     Private Const Tolerance As Double = 0.002
     Private Const CompactGap As Double = 0.006
     Private Const SearchPadding As Double = 0.006
+    Private Const DefaultMinimumVisibleAreaRatio As Double = 0.1
 
     Private ReadOnly _logger As AppLogger
+    Private _minimumVisibleAreaRatio As Double = DefaultMinimumVisibleAreaRatio
 
     Public Sub New()
         Me.New(Nothing)
@@ -20,7 +22,10 @@ Public Class LayoutEngine
     Public Function EvaluateTemplateCandidates(modelPath As String,
                                                viewsByRole As IDictionary(Of String, Object),
                                                preferredTemplatePath As String,
-                                               result As ViewPlacementResult) As List(Of TemplateLayoutEvaluation)
+                                               result As ViewPlacementResult,
+                                               Optional minimumVisibleAreaRatio As Double = DefaultMinimumVisibleAreaRatio,
+                                               Optional lockPreferredTemplate As Boolean = True) As List(Of TemplateLayoutEvaluation)
+        _minimumVisibleAreaRatio = Math.Max(0.01, Math.Min(0.95, minimumVisibleAreaRatio))
         Dim measuredViews As List(Of LayoutViewInfo) = MeasureViews(viewsByRole)
         Dim profiles As List(Of SheetLayoutProfile) = BuildProfiles(preferredTemplatePath)
         Dim availableProfiles As New List(Of SheetLayoutProfile)()
@@ -52,6 +57,26 @@ Public Class LayoutEngine
 
         Dim partsListEngine As New PartsListEngine(_logger)
         Dim evaluations As New List(Of TemplateLayoutEvaluation)()
+
+        If lockPreferredTemplate Then
+            Dim preferred As SheetLayoutProfile = MatchPreferredProfile(availableProfiles, preferredTemplatePath)
+            If preferred Is Nothing Then
+                preferred = availableProfiles.First()
+            End If
+
+            Dim zones As List(Of ReservedZone) = partsListEngine.BuildDefaultReservedZones(preferred)
+            Dim evaluation As TemplateLayoutEvaluation = EvaluateProfile(preferred, measuredViews, zones, result)
+            evaluation.SelectionReason = "locked_preferred_template"
+            evaluations.Add(evaluation)
+            LogTemplateEvaluation(evaluation, result)
+            result.SelectedTemplateReason = evaluation.SelectionReason
+            result.SelectedTemplateFormat = evaluation.Profile.FormatName
+            result.UsedTemplatePath = evaluation.Profile.TemplatePath
+            Log("[TEMPLATE][SELECTED] format=" & evaluation.Profile.FormatName &
+                " scale=" & FormatInvariant(evaluation.StandardScale) &
+                " reason=" & evaluation.SelectionReason)
+            Return evaluations
+        End If
 
         If Not longAsmDetected Then
             Dim preferred As SheetLayoutProfile = MatchPreferredProfile(availableProfiles, preferredTemplatePath)
@@ -112,7 +137,9 @@ Public Class LayoutEngine
                                       viewsByRole As IDictionary(Of String, Object),
                                       result As ViewPlacementResult,
                                       modelPath As String,
-                                      profile As SheetLayoutProfile) As Boolean
+                                      profile As SheetLayoutProfile,
+                                      Optional minimumVisibleAreaRatio As Double = DefaultMinimumVisibleAreaRatio) As Boolean
+        _minimumVisibleAreaRatio = Math.Max(0.01, Math.Min(0.95, minimumVisibleAreaRatio))
         Dim effectiveProfile As SheetLayoutProfile = If(profile, SheetLayoutProfile.CreateA3())
 
         Log("[VIEWLAYOUT][ENTER] Optimize layout in free template area")
@@ -260,6 +287,7 @@ Public Class LayoutEngine
         Log("[VIEWLAYOUT][SUMMARY] scaleMainGroup=" & FormatInvariant(result.SelectedScale))
         Log("[VIEWLAYOUT][SUMMARY] promotionApplied=" & result.PromotionApplied.ToString())
         Log("[VIEWLAYOUT][SUMMARY] visibleArea=" & FormatInvariant(finalValidation.VisibleArea))
+        Log("[VIEWLAYOUT][SUMMARY] visibleAreaRatio=" & FormatInvariant(finalValidation.VisibleAreaRatio))
         Log("[VIEWLAYOUT][SUMMARY] insideFreeArea Main=" & result.LayoutInsideFreeAreaMain.ToString() &
             " Right=" & result.LayoutInsideFreeAreaRight.ToString() &
             " Below=" & result.LayoutInsideFreeAreaBelow.ToString())
@@ -488,7 +516,7 @@ Public Class LayoutEngine
         Log("[VIEWLAYOUT][CANDIDATE][SCALE_RAW] value=" & FormatInvariant(candidate.RawScale))
         Log("[VIEWLAYOUT][CANDIDATE][SCALE_STANDARD] value=" & FormatInvariant(candidate.StandardScale))
 
-        Dim baselineRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(candidate, views, candidate.StandardScale)
+        Dim baselineRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(candidate, views, candidate.StandardScale, profile)
         candidate.FinalRanges = baselineRanges
 
         Dim validation As ValidationSummary = ValidateLayout(candidate.FinalRanges, profile, reservedZones, emitWarnings:=False)
@@ -506,7 +534,9 @@ Public Class LayoutEngine
         End If
 
         candidate.VisibleArea = candidate.FinalRanges.Values.Sum(Function(r) r.Width * r.Height)
+        candidate.VisibleAreaRatio = ComputeVisibleAreaRatio(candidate.VisibleArea, profile)
         Log("[VIEWLAYOUT][CANDIDATE][VISIBLE_AREA] value=" & FormatInvariant(candidate.VisibleArea))
+        Log("[VIEWLAYOUT][CANDIDATE][VISIBLE_AREA_RATIO] value=" & FormatInvariant(candidate.VisibleAreaRatio))
 
         candidate.IsValid = validation.IsValid
         candidate.Score = CalculateScore(candidate, validation)
@@ -529,12 +559,18 @@ Public Class LayoutEngine
         Dim alignRightDelta As Double = Math.Abs(baseRect.CenterY - rightRect.CenterY)
         Dim alignBelowDelta As Double = Math.Abs(baseRect.CenterX - belowRect.CenterX)
 
-        Return (candidate.StandardScale * 100000.0) + (candidate.VisibleArea * 10000.0) - penalty - alignRightDelta - alignBelowDelta
+        Dim areaRatioPenalty As Double = 0.0
+        If candidate.VisibleAreaRatio < _minimumVisibleAreaRatio Then
+            areaRatioPenalty = (_minimumVisibleAreaRatio - candidate.VisibleAreaRatio) * 1000000.0
+        End If
+
+        Return (candidate.StandardScale * 100000.0) + (candidate.VisibleArea * 10000.0) - penalty - areaRatioPenalty - alignRightDelta - alignBelowDelta
     End Function
 
     Private Function BuildSeedRanges(candidate As LayoutCandidate,
                                      views As List(Of LayoutViewInfo),
-                                     scale As Double) As Dictionary(Of String, LayoutRect)
+                                     scale As Double,
+                                     profile As SheetLayoutProfile) As Dictionary(Of String, LayoutRect)
         Dim finalRanges As New Dictionary(Of String, LayoutRect)(StringComparer.OrdinalIgnoreCase)
 
         For Each view In views
@@ -544,7 +580,7 @@ Public Class LayoutEngine
             finalRanges(view.Role) = LayoutRect.FromCenter(slot.CenterX, slot.CenterY, scaledWidth, scaledHeight)
         Next
 
-        Return finalRanges
+        Return CenterOrthographicGroupHorizontally(finalRanges, profile)
     End Function
 
     Private Sub PromoteCandidate(candidate As LayoutCandidate,
@@ -555,28 +591,42 @@ Public Class LayoutEngine
 
         Dim currentScale As Double = candidate.StandardScale
         Dim bestRanges As Dictionary(Of String, LayoutRect) = CloneRanges(candidate.FinalRanges)
+        Dim bestRatio As Double = ComputeVisibleAreaRatio(bestRanges.Values.Sum(Function(r) r.Width * r.Height), profile)
         Dim nextScale As Double = GetNextHigherStandardScale(currentScale)
-        If nextScale > currentScale + 0.0000001 Then
+        Do While nextScale > currentScale + 0.0000001
             Log("[VIEWLAYOUT][PROMOTION][TRY] scale=" & FormatInvariant(nextScale))
             Dim promotedRanges As Dictionary(Of String, LayoutRect) = TryFindCompactPlacement(candidate, views, profile, reservedZones, nextScale)
             If promotedRanges Is Nothing Then
                 Log("[VIEWLAYOUT][PROMOTION][REJECT] reason=no_compact_fit")
-            Else
-                Dim validation As ValidationSummary = ValidateLayout(promotedRanges, profile, reservedZones, emitWarnings:=False)
-                If Not validation.IsValid Then
-                    Log("[VIEWLAYOUT][PROMOTION][REJECT] reason=" & validation.FailureReason)
-                Else
-                    bestRanges = promotedRanges
-                    candidate.FinalRanges = promotedRanges
-                    candidate.StandardScale = nextScale
-                    candidate.PromotionApplied = True
-                    Log("[VIEWLAYOUT][PROMOTION][VALID] scale=" & FormatInvariant(nextScale))
-                End If
+                Exit Do
             End If
-        End If
+
+            Dim validation As ValidationSummary = ValidateLayout(promotedRanges, profile, reservedZones, emitWarnings:=False)
+            If Not validation.IsValid Then
+                Log("[VIEWLAYOUT][PROMOTION][REJECT] reason=" & validation.FailureReason)
+                Exit Do
+            End If
+
+            bestRanges = promotedRanges
+            candidate.FinalRanges = promotedRanges
+            candidate.StandardScale = nextScale
+            candidate.PromotionApplied = True
+            bestRatio = ComputeVisibleAreaRatio(promotedRanges.Values.Sum(Function(r) r.Width * r.Height), profile)
+            Log("[VIEWLAYOUT][PROMOTION][VALID] scale=" & FormatInvariant(nextScale))
+            Log("[VIEWLAYOUT][PROMOTION][VISIBLE_AREA_RATIO] value=" & FormatInvariant(bestRatio))
+
+            If bestRatio >= _minimumVisibleAreaRatio - 0.0000001 Then
+                Exit Do
+            End If
+
+            currentScale = nextScale
+            nextScale = GetNextHigherStandardScale(currentScale)
+        Loop
 
         candidate.FinalRanges = bestRanges
         If candidate.PromotionApplied Then
+            candidate.VisibleArea = candidate.FinalRanges.Values.Sum(Function(r) r.Width * r.Height)
+            candidate.VisibleAreaRatio = ComputeVisibleAreaRatio(candidate.VisibleArea, profile)
             Log("[VIEWLAYOUT][PROMOTION][WINNER] scale=" & FormatInvariant(candidate.StandardScale))
         End If
     End Sub
@@ -606,7 +656,7 @@ Public Class LayoutEngine
         Dim gapX As Double = CompactGap
         Dim gapY As Double = CompactGap
         Dim slotBaseCenter As LayoutRect = candidate.Slots("Base")
-        Dim preferredCenterX As Double = slotBaseCenter.CenterX
+        Dim preferredCenterX As Double = GetHorizontalFreeBandCenterX(profile)
         Dim preferredCenterY As Double = slotBaseCenter.CenterY
 
         Dim searchMinX As Double = profile.SafeMinX + (Math.Max(baseWidth, belowWidth) / 2.0) + SearchPadding
@@ -636,18 +686,20 @@ Public Class LayoutEngine
                                                                   belowWidth,
                                                                   belowHeight)
 
+                candidateRanges = CenterOrthographicGroupHorizontally(candidateRanges, profile)
+
                 Dim validation As ValidationSummary = ValidateLayout(candidateRanges, profile, reservedZones, emitWarnings:=False)
                 If Not validation.IsValid Then
                     Continue For
                 End If
 
-                Dim groupMinX As Double = candidateRanges.Values.Min(Function(r) r.MinX)
                 Dim groupMaxX As Double = candidateRanges.Values.Max(Function(r) r.MaxX)
+                Dim groupMinX As Double = candidateRanges.Values.Min(Function(r) r.MinX)
                 Dim groupMinY As Double = candidateRanges.Values.Min(Function(r) r.MinY)
                 Dim groupMaxY As Double = candidateRanges.Values.Max(Function(r) r.MaxY)
                 Dim topBias As Double = groupMaxY
-                Dim leftBias As Double = -groupMinX
-                Dim score As Double = validation.VisibleArea * 10000.0 + topBias - leftBias
+                Dim horizontalCenterDelta As Double = Math.Abs(((groupMinX + groupMaxX) / 2.0) - GetHorizontalFreeBandCenterX(profile))
+                Dim score As Double = validation.VisibleArea * 10000.0 + topBias - (horizontalCenterDelta * 10000.0)
 
                 If score > bestScore Then
                     bestScore = score
@@ -743,7 +795,7 @@ Public Class LayoutEngine
             Next
 
             Dim downgradedViews As List(Of LayoutViewInfo) = MeasureViews(actualViews.ToDictionary(Function(v) v.Role, Function(v) v.ViewObject, StringComparer.OrdinalIgnoreCase))
-            Dim fallbackRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(winner, downgradedViews, 1.0)
+            Dim fallbackRanges As Dictionary(Of String, LayoutRect) = BuildSeedRanges(winner, downgradedViews, 1.0, profile)
             If ApplyExactRanges(app, downgradedViews, fallbackRanges) Then
                 Dim validation As ValidationSummary = ValidateLayout(fallbackRanges, profile, reservedZones, emitWarnings:=False)
                 If validation.IsValid Then
@@ -868,7 +920,7 @@ Public Class LayoutEngine
 
         Dim revertRanges As Dictionary(Of String, LayoutRect) = TryFindCompactPlacement(winner, downgradedViews, profile, reservedZones, 1.0)
         If revertRanges Is Nothing Then
-            revertRanges = BuildSeedRanges(winner, downgradedViews, 1.0)
+            revertRanges = BuildSeedRanges(winner, downgradedViews, 1.0, profile)
         End If
 
         If Not ApplyExactRanges(app, downgradedViews, revertRanges) Then
@@ -1027,7 +1079,7 @@ Public Class LayoutEngine
             Return Nothing
         End If
 
-        Dim preferredX As Double = Math.Min(maxBaseCenterX, Math.Max(minBaseCenterX, 0.11))
+        Dim preferredX As Double = Math.Min(maxBaseCenterX, Math.Max(minBaseCenterX, GetHorizontalFreeBandCenterX(profile)))
         Dim preferredY As Double = Math.Min(maxBaseCenterY, Math.Max(minBaseCenterY, 0.19))
         Dim xPositions As List(Of Double) = BuildSearchAxis(preferredX, minBaseCenterX, maxBaseCenterX, 10)
         Dim yPositions As List(Of Double) = BuildSearchAxis(preferredY, minBaseCenterY, maxBaseCenterY, 10)
@@ -1049,6 +1101,7 @@ Public Class LayoutEngine
                                                                                                                    belowHeight,
                                                                                                                    gapX,
                                                                                                                    gapY)
+                    candidateRanges = CenterOrthographicGroupHorizontally(candidateRanges, profile)
                     Dim validation As ValidationSummary = ValidateLayout(candidateRanges, profile, reservedZones, emitWarnings:=False)
                     If Not IsFallbackAcceptable(validation) Then
                         Continue For
@@ -1056,8 +1109,10 @@ Public Class LayoutEngine
 
                     Dim insideCount As Integer = validation.InsideFreeAreaByRole.Values.Where(Function(v) v).Count()
                     Dim groupMinX As Double = candidateRanges.Values.Min(Function(r) r.MinX)
+                    Dim groupMaxX As Double = candidateRanges.Values.Max(Function(r) r.MaxX)
                     Dim groupMaxY As Double = candidateRanges.Values.Max(Function(r) r.MaxY)
-                    Dim score As Double = (insideCount * 1000000.0) + (validation.VisibleArea * 10000.0) + groupMaxY - groupMinX
+                    Dim horizontalCenterDelta As Double = Math.Abs(((groupMinX + groupMaxX) / 2.0) - GetHorizontalFreeBandCenterX(profile))
+                    Dim score As Double = (insideCount * 1000000.0) + (validation.VisibleArea * 10000.0) + groupMaxY - (horizontalCenterDelta * 10000.0)
                     If score > bestScore Then
                         bestScore = score
                         bestRanges = candidateRanges
@@ -1135,6 +1190,50 @@ Public Class LayoutEngine
 
     Private Function Clamp(value As Double, minValue As Double, maxValue As Double) As Double
         Return Math.Max(minValue, Math.Min(maxValue, value))
+    End Function
+
+    Private Function CenterOrthographicGroupHorizontally(source As IDictionary(Of String, LayoutRect),
+                                                         profile As SheetLayoutProfile) As Dictionary(Of String, LayoutRect)
+        Dim centered As Dictionary(Of String, LayoutRect) = CloneRanges(source)
+        If centered.Count = 0 OrElse profile Is Nothing Then
+            Return centered
+        End If
+
+        Dim groupMinX As Double = centered.Values.Min(Function(r) r.MinX)
+        Dim groupMaxX As Double = centered.Values.Max(Function(r) r.MaxX)
+        Dim targetCenterX As Double = GetHorizontalFreeBandCenterX(profile)
+        Dim currentCenterX As Double = (groupMinX + groupMaxX) / 2.0
+        Dim shiftX As Double = targetCenterX - currentCenterX
+        Dim minShiftX As Double = GetHorizontalFreeBandMinX(profile) - groupMinX
+        Dim maxShiftX As Double = GetHorizontalFreeBandMaxX(profile) - groupMaxX
+        shiftX = Clamp(shiftX, minShiftX, maxShiftX)
+
+        If Math.Abs(shiftX) <= 0.0000001 Then
+            Return centered
+        End If
+
+        Log("[VIEWLAYOUT][HORIZONTAL_CENTER][TRY] currentCenterX=" & FormatInvariant(currentCenterX) &
+            " targetCenterX=" & FormatInvariant(targetCenterX) &
+            " shiftX=" & FormatInvariant(shiftX))
+
+        For Each role In centered.Keys.ToList()
+            Dim rect As LayoutRect = centered(role)
+            centered(role) = New LayoutRect(rect.MinX + shiftX, rect.MinY, rect.MaxX + shiftX, rect.MaxY)
+        Next
+
+        Return centered
+    End Function
+
+    Private Function GetHorizontalFreeBandCenterX(profile As SheetLayoutProfile) As Double
+        Return (GetHorizontalFreeBandMinX(profile) + GetHorizontalFreeBandMaxX(profile)) / 2.0
+    End Function
+
+    Private Function GetHorizontalFreeBandMinX(profile As SheetLayoutProfile) As Double
+        Return profile.FreePolygon.First().X
+    End Function
+
+    Private Function GetHorizontalFreeBandMaxX(profile As SheetLayoutProfile) As Double
+        Return profile.FreePolygon(3).X
     End Function
 
     Private Function GetScalesAtOrBelow(startScale As Double) As IEnumerable(Of Double)
@@ -1234,6 +1333,7 @@ Public Class LayoutEngine
         End If
 
         summary.VisibleArea = finalRanges.Values.Sum(Function(r) r.Width * r.Height)
+        summary.VisibleAreaRatio = ComputeVisibleAreaRatio(summary.VisibleArea, profile)
         summary.IsValid = summary.BorderClear AndAlso
                           summary.InsideFreeAreaByRole.Values.All(Function(v) v) AndAlso
                           summary.ReservedZonesClear AndAlso
@@ -1261,6 +1361,28 @@ Public Class LayoutEngine
             Log(message)
         End If
     End Sub
+
+    Private Function ComputeVisibleAreaRatio(visibleArea As Double, profile As SheetLayoutProfile) As Double
+        If profile Is Nothing OrElse profile.FreePolygon Is Nothing OrElse profile.FreePolygon.Count < 3 Then
+            Return 0.0
+        End If
+
+        Dim freeArea As Double = Math.Abs(ComputePolygonArea(profile.FreePolygon))
+        If freeArea <= 0.0000001 Then
+            Return 0.0
+        End If
+
+        Return visibleArea / freeArea
+    End Function
+
+    Private Function ComputePolygonArea(polygon As List(Of SheetLayoutPoint)) As Double
+        Dim area As Double = 0.0
+        For i As Integer = 0 To polygon.Count - 1
+            Dim j As Integer = (i + 1) Mod polygon.Count
+            area += (polygon(i).X * polygon(j).Y) - (polygon(j).X * polygon(i).Y)
+        Next
+        Return area / 2.0
+    End Function
 
     Private Function IsRangeInsideBorder(range As LayoutRect, profile As SheetLayoutProfile) As Boolean
         Return range.MinX >= profile.SafeMinX - Tolerance AndAlso
@@ -1529,6 +1651,7 @@ Public Class LayoutEngine
         Public Property BaseStandardScale As Double
         Public Property PromotionApplied As Boolean
         Public Property VisibleArea As Double
+        Public Property VisibleAreaRatio As Double
         Public Property Score As Double
         Public Property IsValid As Boolean
         Public Property FinalRanges As Dictionary(Of String, LayoutRect)
@@ -1546,6 +1669,7 @@ Public Class LayoutEngine
         Public Property ReservedZonesClear As Boolean
         Public Property OverlapClear As Boolean
         Public Property VisibleArea As Double
+        Public Property VisibleAreaRatio As Double
         Public Property FailureReason As String
         Public Property IsValid As Boolean
     End Class
