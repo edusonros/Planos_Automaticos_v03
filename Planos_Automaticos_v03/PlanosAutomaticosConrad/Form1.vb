@@ -2,6 +2,7 @@ Imports System.IO
 Imports System.Globalization
 Imports System.Diagnostics
 Imports System.Linq
+Imports PlanosAutomaticosConrad.DimensioningCore
 
 Public Class Form1
     Private _outputFolderSelectedManually As Boolean
@@ -96,6 +97,23 @@ Public Class Form1
         End Using
     End Sub
 
+    Private Sub btnSelectDimensionDft_Click(sender As Object, e As EventArgs) Handles btnSelectDimensionDft.Click
+        Using dialog As New OpenFileDialog()
+            dialog.Filter = "Draft (*.dft)|*.dft|Todos (*.*)|*.*"
+            dialog.CheckFileExists = True
+            If File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+                dialog.InitialDirectory = Path.GetDirectoryName(txtDraftOutputPreview.Text.Trim())
+                dialog.FileName = Path.GetFileName(txtDraftOutputPreview.Text.Trim())
+            ElseIf Directory.Exists(txtOutputFolder.Text.Trim()) Then
+                dialog.InitialDirectory = txtOutputFolder.Text.Trim()
+            End If
+
+            If dialog.ShowDialog(Me) = DialogResult.OK Then
+                txtDimensionDftPath.Text = dialog.FileName
+            End If
+        End Using
+    End Sub
+
     Private Sub btnSelectOutputFolder_Click(sender As Object, e As EventArgs) Handles btnSelectOutputFolder.Click
         Using dialog As New FolderBrowserDialog()
             dialog.Description = "Seleccionar carpeta de salida"
@@ -148,7 +166,7 @@ Public Class Form1
 
         Dim minimumVisualAreaRatio As Double = ReadMinimumVisualAreaRatio()
         Dim commonOutputFolder As String = txtOutputFolder.Text.Trim()
-        Dim useCommonOutputFolder As Boolean = _outputFolderSelectedManually AndAlso Not String.IsNullOrWhiteSpace(commonOutputFolder)
+        Dim useCommonOutputFolder As Boolean = Not String.IsNullOrWhiteSpace(commonOutputFolder)
         Dim lastSuccessfulOutputPath As String = String.Empty
         Dim successCount As Integer = 0
 
@@ -221,6 +239,271 @@ Public Class Form1
         End If
     End Sub
 
+    Private Sub btnRunDimensioningV2_Click(sender As Object, e As EventArgs) Handles btnRunDimensioningV2.Click
+        txtDimensionLog.Clear()
+
+        Dim dftPath As String = txtDimensionDftPath.Text.Trim()
+        If String.IsNullOrWhiteSpace(dftPath) AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+            dftPath = txtDraftOutputPreview.Text.Trim()
+            txtDimensionDftPath.Text = dftPath
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIM][V2][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMV2][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New DimensioningV2ValidatedEngine(logger) With {
+            .AutoDimPragmaticVisibleFirst = True
+        }
+
+        Dim result As DimensionResult = engine.AutoDimensionDraft(dftPath, openSolidEdgeVisible:=True)
+        AppendDimensionSummary(result)
+        Dim dimensionLogPath As String = SaveDimensionOperationLog(dftPath, txtDimensionLog.Text)
+        If Not String.IsNullOrWhiteSpace(dimensionLogPath) Then
+            OpenOutputLocation(dimensionLogPath, AddressOf AppendDimensionLog)
+        Else
+            OpenOutputLocation(dftPath, AddressOf AppendDimensionLog)
+        End If
+    End Sub
+
+    Private Sub btnRunDimensioningV2Recovered_Click(sender As Object, e As EventArgs) Handles btnRunDimensioningV2Recovered.Click
+        txtDimensionLog.Clear()
+
+        Dim dftPath As String = txtDimensionDftPath.Text.Trim()
+        If String.IsNullOrWhiteSpace(dftPath) AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+            dftPath = txtDraftOutputPreview.Text.Trim()
+            txtDimensionDftPath.Text = dftPath
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMV2REC][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMV2REC][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New AutoDimEngineV2Recovered(logger)
+        Dim result As AutoDimV2RecoveredResult = engine.AutoDimensionDraft(dftPath, openSolidEdgeVisible:=True)
+
+        AppendDimensionLog("")
+        AppendDimensionLog("[DIMV2REC][FINAL]")
+        AppendDimensionLog("DFT=" & result.DftPath)
+        AppendDimensionLog("ViewsVisited=" & result.ViewsVisited.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsUsed=" & result.ViewsUsed.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ExteriorCreated=" & result.ExteriorCreated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("HoleAuxCreated=" & result.HoleAuxCreated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Created=" & result.Created.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Kept=" & result.Kept.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedWrongValue=" & result.RejectedWrongValue.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedComError=" & result.RejectedComError.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedNoDisplayData=" & result.RejectedNoDisplayData.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedNoKeyPoints=" & result.RejectedNoKeyPoints.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RejectedInvalidGeometry=" & result.RejectedInvalidGeometry.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("DrivenButRelatedCountZero=" & result.DrivenButRelatedCountZero.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("AuxDrivenDimension=" & result.AuxDrivenDimension.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Success=" & result.Success.ToString())
+
+        Dim logPath As String = SaveLogNearDft(dftPath, "_v2recovered.txt", txtDimensionLog.Text, "[DIMV2REC][SAVE_LOG]")
+        If Not String.IsNullOrWhiteSpace(logPath) Then
+            OpenOutputLocation(logPath, AddressOf AppendDimensionLog)
+        Else
+            OpenOutputLocation(dftPath, AddressOf AppendDimensionLog)
+        End If
+    End Sub
+
+    Private Sub btnRunDimCoreRecommended_Click(sender As Object, e As EventArgs) Handles btnRunDimCoreRecommended.Click
+        txtDimensionLog.Clear()
+
+        Dim dftPath As String = txtDimensionDftPath.Text.Trim()
+        If String.IsNullOrWhiteSpace(dftPath) AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+            dftPath = txtDraftOutputPreview.Text.Trim()
+            txtDimensionDftPath.Text = dftPath
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMCORE_UI][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMCORE_UI][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+
+        Try
+            Dim engine As New DimCoreRecommendedEngine(logger)
+            Dim result As DimCoreResult = engine.Run(dftPath)
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[DIMCORE_UI][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("ViewsEvaluated=" & result.ViewsEvaluated.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsAccepted=" & result.ViewsAccepted.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsTried=" & result.DimsTried.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsOk=" & result.DimsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsFail=" & result.DimsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ValuesOk=" & result.ValuesOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsOk=" & result.PlacementsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsFail=" & result.PlacementsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("Success=" & result.Success.ToString())
+            AppendDimensionLog("Reason=" & result.Reason)
+        Catch ex As Exception
+            AppendDimensionLog("[DIMCORE_UI][FAIL] " & ex.Message)
+        End Try
+
+        Dim logPath As String = SaveLogNearDft(dftPath, "_dimcore_v3.txt", txtDimensionLog.Text, "[DIMCORE_UI][SAVE_LOG]")
+        If Not String.IsNullOrWhiteSpace(logPath) Then
+            OpenOutputLocation(logPath, AddressOf AppendDimensionLog)
+        Else
+            OpenOutputLocation(dftPath, AddressOf AppendDimensionLog)
+        End If
+    End Sub
+
+    Private Sub btnRunDimCoreMultiWindow_Click(sender As Object, e As EventArgs) Handles btnRunDimCoreMultiWindow.Click
+        txtDimensionLog.Clear()
+
+        Dim dftPath As String = txtDimensionDftPath.Text.Trim()
+        If String.IsNullOrWhiteSpace(dftPath) AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+            dftPath = txtDraftOutputPreview.Text.Trim()
+            txtDimensionDftPath.Text = dftPath
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[DIMCORE_MULTI_UI][WARN] Selecciona un DFT válido para acotar.")
+            Return
+        End If
+
+        AppendDimensionLog("[DIMCORE_MULTI_UI][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+
+        Try
+            Dim engine As New DimCoreRecommendedEngine(logger)
+            Dim result As DimCoreResult = engine.Run(dftPath, DimCoreMode.MultiViewWindowAll)
+
+            AppendDimensionLog("")
+            AppendDimensionLog("[DIMCORE_MULTI_UI][SUMMARY]")
+            AppendDimensionLog("DFT=" & dftPath)
+            AppendDimensionLog("ViewsEvaluated=" & result.ViewsEvaluated.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsAccepted=" & result.ViewsAccepted.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ViewsSkippedIso=" & result.ViewsSkippedIso.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsTried=" & result.DimsTried.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsOk=" & result.DimsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsKept=" & result.DimsKept.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsRejected=" & result.DimsRejected.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("DimsFail=" & result.DimsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("ValuesOk=" & result.ValuesOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsOk=" & result.PlacementsOk.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("PlacementsFail=" & result.PlacementsFail.ToString(CultureInfo.InvariantCulture))
+            AppendDimensionLog("Success=" & result.Success.ToString())
+            AppendDimensionLog("Reason=" & result.Reason)
+        Catch ex As Exception
+            AppendDimensionLog("[DIMCORE_MULTI_UI][FAIL] " & ex.Message)
+        End Try
+
+        Dim logPath As String = SaveLogNearDft(dftPath, "_dimcore_windowed.txt", txtDimensionLog.Text, "[DIMCORE_MULTI_UI][SAVE_LOG]")
+        If Not String.IsNullOrWhiteSpace(logPath) Then
+            OpenOutputLocation(logPath, AddressOf AppendDimensionLog)
+        Else
+            OpenOutputLocation(dftPath, AddressOf AppendDimensionLog)
+        End If
+    End Sub
+
+    Private Sub btnRunAdboProbe_Click(sender As Object, e As EventArgs) Handles btnRunAdboProbe.Click
+        txtDimensionLog.Clear()
+
+        Dim dftPath As String = txtDimensionDftPath.Text.Trim()
+        If String.IsNullOrWhiteSpace(dftPath) AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+            dftPath = txtDraftOutputPreview.Text.Trim()
+            txtDimensionDftPath.Text = dftPath
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[ADBO-PROBE][WARN] Selecciona un DFT valido para ejecutar la sonda.")
+            Return
+        End If
+
+        AppendDimensionLog("[ADBO-PROBE][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New ADBOForensicProbeEngine(logger)
+        Dim result As ADBOForensicProbeResult = engine.RunProbe(dftPath, openSolidEdgeVisible:=True)
+
+        AppendDimensionLog("")
+        AppendDimensionLog("[ADBO-PROBE][FINAL]")
+        AppendDimensionLog("DFT=" & result.DftPath)
+        AppendDimensionLog("ViewsVisited=" & result.ViewsVisited.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsUsable=" & result.ViewsUsable.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Lines=" & result.LinesFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Circles=" & result.CirclesFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Arcs=" & result.ArcsFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Attempts=" & result.PairAttempts.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Successes=" & result.PairSuccesses.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Success=" & result.Success.ToString())
+
+        Dim probeLogPath As String = SaveLogNearDft(dftPath, "_adbo_probe.txt", txtDimensionLog.Text, "[ADBO-PROBE][SAVE_LOG]")
+        If Not String.IsNullOrWhiteSpace(probeLogPath) Then
+            OpenOutputLocation(probeLogPath, AddressOf AppendDimensionLog)
+        Else
+            OpenOutputLocation(dftPath, AddressOf AppendDimensionLog)
+        End If
+    End Sub
+
+    Private Sub btnRunAnchorPointLab_Click(sender As Object, e As EventArgs) Handles btnRunAnchorPointLab.Click
+        txtDimensionLog.Clear()
+
+        Dim dftPath As String = txtDimensionDftPath.Text.Trim()
+        If String.IsNullOrWhiteSpace(dftPath) AndAlso File.Exists(txtDraftOutputPreview.Text.Trim()) Then
+            dftPath = txtDraftOutputPreview.Text.Trim()
+            txtDimensionDftPath.Text = dftPath
+        End If
+
+        If String.IsNullOrWhiteSpace(dftPath) OrElse Not File.Exists(dftPath) Then
+            AppendDimensionLog("[ANCHOR-LAB][WARN] Selecciona un DFT valido para ejecutar el laboratorio.")
+            Return
+        End If
+
+        AppendDimensionLog("[ANCHOR-LAB][START] " & dftPath)
+        Dim logger As New AppLogger(AddressOf AppendDimensionLog)
+        Dim engine As New DimensionAnchorPointLabEngine(logger)
+        Dim result As DimensionAnchorPointLabResult = engine.RunLab(dftPath, openSolidEdgeVisible:=True)
+
+        AppendDimensionLog("")
+        AppendDimensionLog("[ANCHOR-LAB][FINAL]")
+        AppendDimensionLog("DFT=" & result.DftPath)
+        AppendDimensionLog("SdkFound=" & result.SdkMethodsFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("SdkMissing=" & result.SdkMethodsMissing.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsVisited=" & result.ViewsVisited.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsWithGeometry=" & result.ViewsWithGeometry.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ViewsUsable=" & result.ViewsUsable.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("FramesValid=" & result.FramesValid.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("FramesInvalid=" & result.FramesInvalid.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ExtractedLines=" & result.LinesFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ExtractedCircles=" & result.CirclesFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ExtractedArcs=" & result.ArcsFound.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("UsableLines=" & result.UsableLines.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("UsableCircles=" & result.UsableCircles.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("UsableArcs=" & result.UsableArcs.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("AnchorPointsRaw=" & result.AnchorPointsRaw.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("AnchorPointsUsable=" & result.AnchorPointsUsable.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("AnchorPoints=" & result.AnchorPointsGenerated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Attempts=" & result.TrialAttempts.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Created=" & result.TrialCreated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("DisplayDataOK=" & result.TrialDisplayDataOk.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("RelatedCountPositive=" & result.TrialRelatedCountPositive.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("ConnectionVerified=" & result.TrialConnectionVerified.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Connected=" & result.TrialConnected.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("FloatingVisible=" & result.TrialFloatingVisible.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Deleted=" & result.TrialDeleted.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Success=" & result.Success.ToString())
+
+        Dim labLogPath As String = SaveLogNearDft(dftPath, "_anchor_lab.txt", txtDimensionLog.Text, "[ANCHOR-LAB][SAVE_LOG]")
+        If Not String.IsNullOrWhiteSpace(labLogPath) Then
+            OpenOutputLocation(labLogPath, AddressOf AppendDimensionLog)
+        Else
+            OpenOutputLocation(dftPath, AddressOf AppendDimensionLog)
+        End If
+    End Sub
+
     Private Function GetSelectedModelPaths() As List(Of String)
         If _selectedModelPaths IsNot Nothing AndAlso _selectedModelPaths.Count > 0 Then
             Return _selectedModelPaths.Where(Function(path) IsValidSolidEdgeModelPath(path)).ToList()
@@ -285,6 +568,35 @@ Public Class Form1
             AppendLog("[UI][SAVE_LOG][WARN] No se pudo guardar el log de " & Path.GetFileName(modelPath) & ": " & ex.Message)
         End Try
     End Sub
+
+    Private Function SaveDimensionOperationLog(dftPath As String, logText As String) As String
+        Return SaveLogNearDft(dftPath, "_dimensioning.txt", logText, "[DIMV2][SAVE_LOG]")
+    End Function
+
+    Private Function SaveLogNearDft(dftPath As String, suffix As String, logText As String, logPrefix As String) As String
+        Try
+            If String.IsNullOrWhiteSpace(dftPath) Then
+                AppendDimensionLog(logPrefix & "[WARN] Ruta DFT vacia. No se guarda log.")
+                Return String.Empty
+            End If
+
+            Dim targetFolder As String = Path.GetDirectoryName(dftPath)
+            If String.IsNullOrWhiteSpace(targetFolder) Then
+                AppendDimensionLog(logPrefix & "[WARN] No se pudo resolver carpeta para guardar el log.")
+                Return String.Empty
+            End If
+
+            Directory.CreateDirectory(targetFolder)
+
+            Dim logPath As String = Path.Combine(targetFolder, Path.GetFileNameWithoutExtension(dftPath) & suffix)
+            File.WriteAllText(logPath, logText)
+            AppendDimensionLog(logPrefix & "[OK] " & logPath)
+            Return logPath
+        Catch ex As Exception
+            AppendDimensionLog(logPrefix & "[WARN] " & ex.Message)
+            Return String.Empty
+        End Try
+    End Function
 
     Private Sub AppendResultToLog(result As ViewPlacementResult)
         AppendLog("Success=" & result.Success.ToString())
@@ -436,9 +748,10 @@ Public Class Form1
         Return extension = ".par" OrElse extension = ".psm" OrElse extension = ".asm"
     End Function
 
-    Private Sub OpenOutputLocation(outputFilePath As String)
+    Private Sub OpenOutputLocation(outputFilePath As String, Optional logAction As Action(Of String) = Nothing)
+        Dim logger As Action(Of String) = If(logAction, AddressOf AppendLog)
         If String.IsNullOrWhiteSpace(outputFilePath) Then
-            AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] Ruta de salida vacia. No se abre Explorer.")
+            logger("[UI][OPEN_OUTPUT_FOLDER][WARN] Ruta de salida vacia. No se abre Explorer.")
             Return
         End If
 
@@ -447,35 +760,35 @@ Public Class Form1
         Try
             directoryPath = Path.GetDirectoryName(outputFilePath)
         Catch ex As Exception
-            AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo resolver la carpeta de salida: " & ex.Message)
+            logger("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo resolver la carpeta de salida: " & ex.Message)
             Return
         End Try
 
         If File.Exists(outputFilePath) Then
             Try
-                AppendLog("[UI][OPEN_OUTPUT_FOLDER][TRY] Seleccionando archivo en Explorer: " & outputFilePath)
+                logger("[UI][OPEN_OUTPUT_FOLDER][TRY] Seleccionando archivo en Explorer: " & outputFilePath)
                 Process.Start(New ProcessStartInfo("explorer.exe", "/select,""" & outputFilePath & """") With {
                     .UseShellExecute = True
                 })
-                AppendLog("[UI][OPEN_OUTPUT_FOLDER][OK] Archivo seleccionado en Explorer: " & outputFilePath)
+                logger("[UI][OPEN_OUTPUT_FOLDER][OK] Archivo seleccionado en Explorer: " & outputFilePath)
                 Return
             Catch ex As Exception
-                AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo seleccionar el archivo. Se intentara abrir la carpeta: " & ex.Message)
+                logger("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo seleccionar el archivo. Se intentara abrir la carpeta: " & ex.Message)
             End Try
         End If
 
         If Not String.IsNullOrWhiteSpace(directoryPath) AndAlso Directory.Exists(directoryPath) Then
             Try
-                AppendLog("[UI][OPEN_OUTPUT_FOLDER][TRY] Abriendo carpeta en Explorer: " & directoryPath)
+                logger("[UI][OPEN_OUTPUT_FOLDER][TRY] Abriendo carpeta en Explorer: " & directoryPath)
                 Process.Start(New ProcessStartInfo("explorer.exe", """" & directoryPath & """") With {
                     .UseShellExecute = True
                 })
-                AppendLog("[UI][OPEN_OUTPUT_FOLDER][OK] Carpeta abierta en Explorer: " & directoryPath)
+                logger("[UI][OPEN_OUTPUT_FOLDER][OK] Carpeta abierta en Explorer: " & directoryPath)
             Catch ex As Exception
-                AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo abrir la carpeta de salida: " & ex.Message)
+                logger("[UI][OPEN_OUTPUT_FOLDER][WARN] No se pudo abrir la carpeta de salida: " & ex.Message)
             End Try
         Else
-            AppendLog("[UI][OPEN_OUTPUT_FOLDER][WARN] No existe el archivo ni la carpeta de salida: " & outputFilePath)
+            logger("[UI][OPEN_OUTPUT_FOLDER][WARN] No existe el archivo ni la carpeta de salida: " & outputFilePath)
         End If
     End Sub
 
@@ -493,6 +806,34 @@ Public Class Form1
 
     Private Sub AppendLog(message As String)
         txtConnectionLog.AppendText(message & Environment.NewLine)
+    End Sub
+
+    Private Sub AppendDimensionLog(message As String)
+        txtDimensionLog.AppendText(message & Environment.NewLine)
+    End Sub
+
+    Private Sub AppendDimensionSummary(result As DimensionResult)
+        If result Is Nothing Then Return
+
+        AppendDimensionLog("")
+        AppendDimensionLog("[DIMV2][SUMMARY]")
+        AppendDimensionLog("DFT=" & result.DftPath)
+        AppendDimensionLog("ViewsProcessed=" & String.Join(" | ", result.ViewsProcessed))
+        AppendDimensionLog("FramesValid=" & result.FramesValid.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Lines=" & result.TotalLines.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Circles=" & result.TotalCircles.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Arcs=" & result.TotalArcs.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Candidates=" & result.CandidatesGenerated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Created=" & result.DimensionsCreated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Validated=" & result.DimensionsValidated.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Connected=" & result.DimensionsConnected.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("FloatingVisible=" & result.DimensionsFloatingVisible.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("GhostDeleted=" & result.DimensionsGhostDeleted.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("DuplicateDeleted=" & result.DimensionsDuplicateDeleted.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Repositioned=" & result.DimensionsRepositioned.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Deleted=" & result.DimensionsDeleted.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Failed=" & result.DimensionsFailed.ToString(CultureInfo.InvariantCulture))
+        AppendDimensionLog("Success=" & result.Success.ToString())
     End Sub
 
     Private Sub ResetProgress()

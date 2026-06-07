@@ -81,6 +81,35 @@
     <Reference Include="System.Net.Http" />
   </ItemGroup>
   <ItemGroup>
+    <COMReference Include="SolidEdgeDraft">
+      <Guid>{3E2B3BDC-F0B9-11D1-BDFD-080036B4D502}</Guid>
+      <VersionMajor>1</VersionMajor>
+      <VersionMinor>0</VersionMinor>
+      <Lcid>0</Lcid>
+      <WrapperTool>tlbimp</WrapperTool>
+      <Isolated>False</Isolated>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
+    </COMReference>
+    <COMReference Include="SolidEdgeFramework">
+      <Guid>{8A7EFA3A-F000-11D1-BDFC-080036B4D502}</Guid>
+      <VersionMajor>1</VersionMajor>
+      <VersionMinor>0</VersionMinor>
+      <Lcid>0</Lcid>
+      <WrapperTool>tlbimp</WrapperTool>
+      <Isolated>False</Isolated>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
+    </COMReference>
+    <COMReference Include="SolidEdgeFrameworkSupport">
+      <Guid>{943AC5C6-F4DB-11D1-BE00-080036B4D502}</Guid>
+      <VersionMajor>1</VersionMajor>
+      <VersionMinor>0</VersionMinor>
+      <Lcid>0</Lcid>
+      <WrapperTool>tlbimp</WrapperTool>
+      <Isolated>False</Isolated>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
+    </COMReference>
+  </ItemGroup>
+  <ItemGroup>
     <Import Include="Microsoft.VisualBasic" />
     <Import Include="System" />
     <Import Include="System.Collections" />
@@ -94,6 +123,26 @@
     <Import Include="System.Threading.Tasks" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\BoundingBox2D.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DimCoreModels.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DimensioningCoreV1.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DimCoreRecommendedEngine.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DimCoreSheetAreaService.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DVGeom2Extractor.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DVGeom2Models.vb" />
+    <Compile Include="Engines\Dimensioning\DimCoreRecommended\DVGeometryAuditController.vb" />
+    <Compile Include="Engines\Dimensioning\DimensionAnchorPointLabEngine.vb" />
+    <Compile Include="Engines\Dimensioning\ADBOReferencePointKit.vb" />
+    <Compile Include="Engines\Dimensioning\ADBOForensicProbeEngine.vb" />
+    <Compile Include="Engines\Dimensioning\DimensionCandidate.vb" />
+    <Compile Include="Engines\Dimensioning\DimensionPlacementService.vb" />
+    <Compile Include="Engines\Dimensioning\DimensionResult.vb" />
+    <Compile Include="Engines\Dimensioning\DimensioningV2Engine.vb" />
+    <Compile Include="Engines\Dimensioning\DimensioningV2ValidatedEngine.vb" />
+    <Compile Include="Engines\Dimensioning\DimensionValidationService.vb" />
+    <Compile Include="Engines\Dimensioning\DrawingViewGeometryExtractor.vb" />
+    <Compile Include="Engines\Dimensioning\V2Recovered\AutoDimEngineV2Recovered.vb" />
+    <Compile Include="Engines\Dimensioning\V2Recovered\DimensionValidationHelper.vb" />
     <Compile Include="Engines\Layout\LayoutEngine.vb" />
     <Compile Include="Engines\Layout\ReservedZone.vb" />
     <Compile Include="Engines\PartsList\PartsListEngine.vb" />

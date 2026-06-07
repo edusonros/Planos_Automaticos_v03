@@ -35,6 +35,16 @@ Partial Class Form1
         Me.tabAssemblyBatch = New System.Windows.Forms.TabPage()
         Me.tabMetadata = New System.Windows.Forms.TabPage()
         Me.tabDimensioning = New System.Windows.Forms.TabPage()
+        Me.txtDimensionLog = New System.Windows.Forms.RichTextBox()
+        Me.btnRunDimCoreMultiWindow = New System.Windows.Forms.Button()
+        Me.btnRunDimCoreRecommended = New System.Windows.Forms.Button()
+        Me.btnRunDimensioningV2Recovered = New System.Windows.Forms.Button()
+        Me.btnRunAnchorPointLab = New System.Windows.Forms.Button()
+        Me.btnRunAdboProbe = New System.Windows.Forms.Button()
+        Me.btnRunDimensioningV2 = New System.Windows.Forms.Button()
+        Me.btnSelectDimensionDft = New System.Windows.Forms.Button()
+        Me.txtDimensionDftPath = New System.Windows.Forms.TextBox()
+        Me.lblDimensionDftPath = New System.Windows.Forms.Label()
         Me.tabConfiguration = New System.Windows.Forms.TabPage()
         Me.btnTestSolidEdgeConnection = New System.Windows.Forms.Button()
         Me.txtMinimumVisualAreaRatio = New System.Windows.Forms.TextBox()
@@ -46,6 +56,7 @@ Partial Class Form1
         Me.lblTemplatePath = New System.Windows.Forms.Label()
         Me.tabMain.SuspendLayout()
         Me.tabSingleDraft.SuspendLayout()
+        Me.tabDimensioning.SuspendLayout()
         Me.tabConfiguration.SuspendLayout()
         Me.SuspendLayout()
         '
@@ -243,6 +254,16 @@ Partial Class Form1
         '
         'tabDimensioning
         '
+        Me.tabDimensioning.Controls.Add(Me.txtDimensionLog)
+        Me.tabDimensioning.Controls.Add(Me.btnRunDimCoreMultiWindow)
+        Me.tabDimensioning.Controls.Add(Me.btnRunDimCoreRecommended)
+        Me.tabDimensioning.Controls.Add(Me.btnRunDimensioningV2Recovered)
+        Me.tabDimensioning.Controls.Add(Me.btnRunAnchorPointLab)
+        Me.tabDimensioning.Controls.Add(Me.btnRunAdboProbe)
+        Me.tabDimensioning.Controls.Add(Me.btnRunDimensioningV2)
+        Me.tabDimensioning.Controls.Add(Me.btnSelectDimensionDft)
+        Me.tabDimensioning.Controls.Add(Me.txtDimensionDftPath)
+        Me.tabDimensioning.Controls.Add(Me.lblDimensionDftPath)
         Me.tabDimensioning.Location = New System.Drawing.Point(4, 22)
         Me.tabDimensioning.Name = "tabDimensioning"
         Me.tabDimensioning.Padding = New System.Windows.Forms.Padding(3)
@@ -250,6 +271,113 @@ Partial Class Form1
         Me.tabDimensioning.TabIndex = 3
         Me.tabDimensioning.Text = "Acotación"
         Me.tabDimensioning.UseVisualStyleBackColor = True
+        '
+        'txtDimensionLog
+        '
+        Me.txtDimensionLog.Anchor = CType((((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Bottom) _
+            Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.txtDimensionLog.Location = New System.Drawing.Point(12, 255)
+        Me.txtDimensionLog.Name = "txtDimensionLog"
+        Me.txtDimensionLog.ReadOnly = True
+        Me.txtDimensionLog.ScrollBars = System.Windows.Forms.RichTextBoxScrollBars.Vertical
+        Me.txtDimensionLog.Size = New System.Drawing.Size(828, 239)
+        Me.txtDimensionLog.TabIndex = 9
+        Me.txtDimensionLog.Text = ""
+        '
+        'btnRunDimCoreMultiWindow
+        '
+        Me.btnRunDimCoreMultiWindow.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunDimCoreMultiWindow.Location = New System.Drawing.Point(12, 75)
+        Me.btnRunDimCoreMultiWindow.Name = "btnRunDimCoreMultiWindow"
+        Me.btnRunDimCoreMultiWindow.Size = New System.Drawing.Size(828, 30)
+        Me.btnRunDimCoreMultiWindow.TabIndex = 4
+        Me.btnRunDimCoreMultiWindow.Text = "DIMCORE - acotar todas las vistas por ventana"
+        Me.btnRunDimCoreMultiWindow.UseVisualStyleBackColor = True
+        '
+        'btnRunDimCoreRecommended
+        '
+        Me.btnRunDimCoreRecommended.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunDimCoreRecommended.Location = New System.Drawing.Point(12, 39)
+        Me.btnRunDimCoreRecommended.Name = "btnRunDimCoreRecommended"
+        Me.btnRunDimCoreRecommended.Size = New System.Drawing.Size(828, 30)
+        Me.btnRunDimCoreRecommended.TabIndex = 3
+        Me.btnRunDimCoreRecommended.Text = "Motor DIMCORE V3.0 recomendado"
+        Me.btnRunDimCoreRecommended.UseVisualStyleBackColor = True
+        '
+        'btnRunDimensioningV2Recovered
+        '
+        Me.btnRunDimensioningV2Recovered.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunDimensioningV2Recovered.Location = New System.Drawing.Point(12, 147)
+        Me.btnRunDimensioningV2Recovered.Name = "btnRunDimensioningV2Recovered"
+        Me.btnRunDimensioningV2Recovered.Size = New System.Drawing.Size(828, 30)
+        Me.btnRunDimensioningV2Recovered.TabIndex = 6
+        Me.btnRunDimensioningV2Recovered.Text = "Motor V2Recovered..."
+        Me.btnRunDimensioningV2Recovered.UseVisualStyleBackColor = True
+        '
+        'btnRunAnchorPointLab
+        '
+        Me.btnRunAnchorPointLab.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunAnchorPointLab.Location = New System.Drawing.Point(12, 183)
+        Me.btnRunAnchorPointLab.Name = "btnRunAnchorPointLab"
+        Me.btnRunAnchorPointLab.Size = New System.Drawing.Size(828, 30)
+        Me.btnRunAnchorPointLab.TabIndex = 7
+        Me.btnRunAnchorPointLab.Text = "Laboratorio ADBO / puntos de anclaje..."
+        Me.btnRunAnchorPointLab.UseVisualStyleBackColor = True
+        '
+        'btnRunAdboProbe
+        '
+        Me.btnRunAdboProbe.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunAdboProbe.Location = New System.Drawing.Point(12, 219)
+        Me.btnRunAdboProbe.Name = "btnRunAdboProbe"
+        Me.btnRunAdboProbe.Size = New System.Drawing.Size(828, 30)
+        Me.btnRunAdboProbe.TabIndex = 8
+        Me.btnRunAdboProbe.Text = "Sonda ADBO forense..."
+        Me.btnRunAdboProbe.UseVisualStyleBackColor = True
+        '
+        'btnRunDimensioningV2
+        '
+        Me.btnRunDimensioningV2.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnRunDimensioningV2.Location = New System.Drawing.Point(12, 111)
+        Me.btnRunDimensioningV2.Name = "btnRunDimensioningV2"
+        Me.btnRunDimensioningV2.Size = New System.Drawing.Size(828, 30)
+        Me.btnRunDimensioningV2.TabIndex = 5
+        Me.btnRunDimensioningV2.Text = "Acotar DFT..."
+        Me.btnRunDimensioningV2.UseVisualStyleBackColor = True
+        '
+        'btnSelectDimensionDft
+        '
+        Me.btnSelectDimensionDft.Anchor = CType((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.btnSelectDimensionDft.Location = New System.Drawing.Point(765, 10)
+        Me.btnSelectDimensionDft.Name = "btnSelectDimensionDft"
+        Me.btnSelectDimensionDft.Size = New System.Drawing.Size(75, 23)
+        Me.btnSelectDimensionDft.TabIndex = 2
+        Me.btnSelectDimensionDft.Text = "Seleccionar"
+        Me.btnSelectDimensionDft.UseVisualStyleBackColor = True
+        '
+        'txtDimensionDftPath
+        '
+        Me.txtDimensionDftPath.Anchor = CType(((System.Windows.Forms.AnchorStyles.Top Or System.Windows.Forms.AnchorStyles.Left) _
+            Or System.Windows.Forms.AnchorStyles.Right), System.Windows.Forms.AnchorStyles)
+        Me.txtDimensionDftPath.Location = New System.Drawing.Point(142, 12)
+        Me.txtDimensionDftPath.Name = "txtDimensionDftPath"
+        Me.txtDimensionDftPath.Size = New System.Drawing.Size(617, 20)
+        Me.txtDimensionDftPath.TabIndex = 1
+        '
+        'lblDimensionDftPath
+        '
+        Me.lblDimensionDftPath.AutoSize = True
+        Me.lblDimensionDftPath.Location = New System.Drawing.Point(12, 15)
+        Me.lblDimensionDftPath.Name = "lblDimensionDftPath"
+        Me.lblDimensionDftPath.Size = New System.Drawing.Size(69, 13)
+        Me.lblDimensionDftPath.TabIndex = 0
+        Me.lblDimensionDftPath.Text = "DFT a acotar"
         '
         'tabConfiguration
         '
@@ -353,6 +481,8 @@ Partial Class Form1
         Me.tabMain.ResumeLayout(False)
         Me.tabSingleDraft.ResumeLayout(False)
         Me.tabSingleDraft.PerformLayout()
+        Me.tabDimensioning.ResumeLayout(False)
+        Me.tabDimensioning.PerformLayout()
         Me.tabConfiguration.ResumeLayout(False)
         Me.tabConfiguration.PerformLayout()
         Me.ResumeLayout(False)
@@ -364,6 +494,16 @@ Partial Class Form1
     Friend WithEvents tabAssemblyBatch As System.Windows.Forms.TabPage
     Friend WithEvents tabMetadata As System.Windows.Forms.TabPage
     Friend WithEvents tabDimensioning As System.Windows.Forms.TabPage
+    Friend WithEvents txtDimensionLog As System.Windows.Forms.RichTextBox
+    Friend WithEvents btnRunDimCoreMultiWindow As System.Windows.Forms.Button
+    Friend WithEvents btnRunDimCoreRecommended As System.Windows.Forms.Button
+    Friend WithEvents btnRunDimensioningV2Recovered As System.Windows.Forms.Button
+    Friend WithEvents btnRunAnchorPointLab As System.Windows.Forms.Button
+    Friend WithEvents btnRunAdboProbe As System.Windows.Forms.Button
+    Friend WithEvents btnRunDimensioningV2 As System.Windows.Forms.Button
+    Friend WithEvents btnSelectDimensionDft As System.Windows.Forms.Button
+    Friend WithEvents txtDimensionDftPath As System.Windows.Forms.TextBox
+    Friend WithEvents lblDimensionDftPath As System.Windows.Forms.Label
     Friend WithEvents tabConfiguration As System.Windows.Forms.TabPage
     Friend WithEvents btnTestSolidEdgeConnection As System.Windows.Forms.Button
     Friend WithEvents txtMinimumVisualAreaRatio As System.Windows.Forms.TextBox
