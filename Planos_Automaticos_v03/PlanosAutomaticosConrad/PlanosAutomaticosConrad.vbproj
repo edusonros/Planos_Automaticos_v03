@@ -123,6 +123,9 @@
     <Import Include="System.Threading.Tasks" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Engines\AssemblyBatch\AssemblyComponentService.vb" />
+    <Compile Include="Engines\LaserCut\AssemblyHardwareItem.vb" />
+    <Compile Include="Engines\LaserCut\AssemblyHardwareListExport.vb" />
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\BoundingBox2D.vb" />
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\DimCoreModels.vb" />
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\DimensioningCoreV1.vb" />
@@ -131,6 +134,19 @@
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\DVGeom2Extractor.vb" />
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\DVGeom2Models.vb" />
     <Compile Include="Engines\Dimensioning\DimCoreRecommended\DVGeometryAuditController.vb" />
+    <Compile Include="Engines\Dimensioning\DimPatternRecommended\DVGeom2CompatModels.vb" />
+    <Compile Include="Engines\Dimensioning\DimPatternRecommended\DVGeometryAuditControllerShim.vb" />
+    <Compile Include="Engines\Dimensioning\DimPatternRecommended\DimensionStyleResolver.vb" />
+    <Compile Include="Engines\Dimensioning\DimPatternRecommended\DimPatternRecommendedEngine.vb" />
+    <Compile Include="C:\RECUPERACION_MOTOR_SE\motor-de-colocacion-de-vistas-solidedge\Services\Dimensioning\AutoDimPostProcessor.vb">
+      <Link>Engines\Dimensioning\DimPatternRecommended\Reference\AutoDimPostProcessor.vb</Link>
+    </Compile>
+    <Compile Include="C:\RECUPERACION_MOTOR_SE\motor-de-colocacion-de-vistas-solidedge\Services\Dimensioning\DimensioningCore\DimPatternModels.vb">
+      <Link>Engines\Dimensioning\DimPatternRecommended\Reference\DimPatternModels.vb</Link>
+    </Compile>
+    <Compile Include="C:\RECUPERACION_MOTOR_SE\motor-de-colocacion-de-vistas-solidedge\Services\Dimensioning\DimensioningCore\DimensioningHolePatternCoreV21.vb">
+      <Link>Engines\Dimensioning\DimPatternRecommended\Reference\DimensioningHolePatternCoreV21.vb</Link>
+    </Compile>
     <Compile Include="Engines\Dimensioning\DimensionAnchorPointLabEngine.vb" />
     <Compile Include="Engines\Dimensioning\ADBOReferencePointKit.vb" />
     <Compile Include="Engines\Dimensioning\ADBOForensicProbeEngine.vb" />
@@ -145,6 +161,12 @@
     <Compile Include="Engines\Dimensioning\V2Recovered\DimensionValidationHelper.vb" />
     <Compile Include="Engines\Layout\LayoutEngine.vb" />
     <Compile Include="Engines\Layout\ReservedZone.vb" />
+    <Compile Include="Engines\LaserCut\LaserCutPartFilters.vb" />
+    <Compile Include="Engines\LaserCut\LaserCutPieceInfo.vb" />
+    <Compile Include="Engines\LaserCut\LaserCutPieceListExport.vb" />
+    <Compile Include="Engines\LaserCut\LaserCutPreparationService.vb" />
+    <Compile Include="Engines\Metadata\DrawingMetadataInput.vb" />
+    <Compile Include="Engines\Metadata\DrawingMetadataService.vb" />
     <Compile Include="Engines\PartsList\PartsListEngine.vb" />
     <Compile Include="Engines\ViewPlacement\FlatPatternViewService.vb" />
     <Compile Include="Engines\ViewPlacement\PlacedViewInfo.vb" />
@@ -175,8 +197,10 @@
     </Compile>
     <Compile Include="Infrastructure\AppLogger.vb" />
     <Compile Include="Infrastructure\AppDefaults.vb" />
+    <Compile Include="Infrastructure\OleMessageFilter.vb" />
     <Compile Include="Infrastructure\OutputPathService.vb" />
     <Compile Include="Infrastructure\SolidEdgeSession.vb" />
+    <Compile Include="Infrastructure\StaComInvoker.vb" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="My Project\Resources.resx">

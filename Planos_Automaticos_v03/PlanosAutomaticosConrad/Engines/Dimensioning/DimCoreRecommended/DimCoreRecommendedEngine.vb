@@ -10,7 +10,7 @@ Public Class DimCoreRecommendedEngine
     End Sub
 
     Public Function Run(dftPath As String,
-                        Optional mode As DimensioningCore.DimCoreMode = DimensioningCore.DimCoreMode.TestOneView) As DimensioningCore.DimCoreResult
+                        Optional mode As DimensioningCore.DimCoreMode = DimensioningCore.DimCoreMode.ApplyAllOrthogonalViews) As DimensioningCore.DimCoreResult
         Dim controller As New DimensioningLab.DVGeometryAuditController(AddressOf _logger.Log)
         Dim draftDoc As DraftDocument = controller.LoadDft(dftPath)
         Dim logsFolder As String = DimensioningLab.DVGeometryAuditController.GetLogsFolder(dftPath)

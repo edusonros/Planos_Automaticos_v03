@@ -8,6 +8,7 @@ Namespace DimensioningCore
         TestOneView = 1
         ApplyAllOrthogonalViews = 2
         MultiViewWindowAll = 3
+        MultiViewTotalsOnly = 4
     End Enum
 
     Public Class DimCoreResult
@@ -22,6 +23,16 @@ Namespace DimensioningCore
         Public Property ValuesOk As Integer
         Public Property PlacementsOk As Integer
         Public Property PlacementsFail As Integer
+        Public Property RefInvalid As Integer
+        Public Property CreationFailed As Integer
+        Public Property PlacementFailed As Integer
+        Public Property NoSafeLane As Integer
+        Public Property AddLengthKept As Integer
+        Public Property AdboFallbackTried As Integer
+        Public Property AdboFallbackKept As Integer
+        Public Property AdboFallbackRejected As Integer
+        Public Property ViewsSkippedNoReference As Integer
+        Public Property ViewsSkippedFallbackFailed As Integer
         Public Property Success As Boolean
         Public Property Reason As String = ""
     End Class
@@ -35,12 +46,20 @@ Namespace DimensioningCore
                 Return If(View Is Nothing, "", View.ViewName)
             End Get
         End Property
+        Public ReadOnly Property IsPrimaryPreferred As Boolean
+            Get
+                Return String.Equals(Name, "DrawingView 4503", StringComparison.OrdinalIgnoreCase)
+            End Get
+        End Property
     End Class
 
     Friend Class DimCoreLineCandidate
         Public Property Line As DimensioningLab.DVGeom2LineInfo
         Public Property Ratio As Double
         Public Property Coordinate As Double
+        Public Property ReferenceOk As Boolean?
+        Public Property ReferenceError As String = ""
+        Public Property ReferenceSource As String = "None"
     End Class
 
     Friend Class DimCorePlacementResult

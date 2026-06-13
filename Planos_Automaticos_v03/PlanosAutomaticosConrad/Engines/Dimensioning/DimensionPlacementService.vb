@@ -32,6 +32,15 @@ Public NotInheritable Class DimensionPlacementService
         createdDimension = Nothing
         methodUsed = String.Empty
         logger?.Log("[ADBO][CREATE][TRY] candidate=" & candidateLabel & " preferKeyPoints=" & preferKeyPoints.ToString())
+        logger?.Log(String.Format(CultureInfo.InvariantCulture,
+                                  "[ADBO_ARGS] candidate={0} object1={1} object2={2} p1=({3:0.############},{4:0.############}) p2=({5:0.############},{6:0.############})",
+                                  candidateLabel,
+                                  If(object1 Is Nothing, "Nothing", TypeName(object1)),
+                                  If(object2 Is Nothing, "Nothing", TypeName(object2)),
+                                  x1,
+                                  y1,
+                                  x2,
+                                  y2))
         Dim keyPointPairs As New List(Of KeyValuePair(Of Boolean, Boolean))()
 
         If preferKeyPoints Then
@@ -64,8 +73,8 @@ Public NotInheritable Class DimensionPlacementService
                     Return True
                 End If
             Catch ex As Exception
-                logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjects error=" & ex.Message)
-                logger?.Warn("[DIM][CREATE][ADBO][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjects error=" & ex.Message)
+                logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjects hresult=" & ex.HResult.ToString(CultureInfo.InvariantCulture) & " error=" & ex.Message)
+                logger?.Warn("[DIM][CREATE][ADBO][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjects hresult=" & ex.HResult.ToString(CultureInfo.InvariantCulture) & " error=" & ex.Message)
             End Try
         Next
 
@@ -87,8 +96,8 @@ Public NotInheritable Class DimensionPlacementService
                     Return True
                 End If
             Catch ex As Exception
-                logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjectsEX error=" & ex.Message)
-                logger?.Warn("[DIM][CREATE][ADBO][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjectsEX error=" & ex.Message)
+                logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjectsEX hresult=" & ex.HResult.ToString(CultureInfo.InvariantCulture) & " error=" & ex.Message)
+                logger?.Warn("[DIM][CREATE][ADBO][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjectsEX hresult=" & ex.HResult.ToString(CultureInfo.InvariantCulture) & " error=" & ex.Message)
             End Try
         Next
 
@@ -109,7 +118,7 @@ Public NotInheritable Class DimensionPlacementService
                         Return True
                     End If
                 Catch ex As Exception
-                    logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjects(Reference) error=" & ex.Message)
+                    logger?.Warn("[ADBO][CREATE][FAIL] candidate=" & candidateLabel & " method=AddDistanceBetweenObjects(Reference) hresult=" & ex.HResult.ToString(CultureInfo.InvariantCulture) & " error=" & ex.Message)
                 End Try
             Next
         End If
